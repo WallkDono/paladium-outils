@@ -1,16 +1,17 @@
-"""Lecture des mouvements d'argent de la faction depuis l'écran du jeu (chat ou menu de la banque).
+"""Lecture de l'historique de la banque de faction (menu Faction → Banque de Paladium).
 
-L'app capture une zone choisie par le joueur, lit le texte (OCR) et repère les lignes du genre :
-    « Pseudo a déposé 1 500$ dans la banque de faction »   -> entrée
-    « Vous avez déposé 2k$ »                               -> entrée (le joueur de l'app)
-    « Pseudo a retiré 300$ de la banque »                  -> sortie
-Le format exact de Paladium peut différer : les mots reconnus sont volontairement larges et la
-fenêtre « Tester » montre le texte lu pour ajuster.
+Le tableau affiche, du plus récent au plus ancien :
+    PERSONNE      GRADE      DATE              MONTANT
+    TirixL2L      [leader]   29 nov., 2026     -10 000 $
+    Wallkdono     [admin]    29 nov., 2026     +5 600 $
+L'app capture les lignes visibles, les lit (OCR) et les raccorde à l'historique déjà connu
+de l'équipe : seules les lignes nouvelles sont ajoutées. Il n'y a pas d'heure dans le tableau,
+donc deux lignes identiques le même jour sont distinguées par leur position dans la liste.
 """
 from __future__ import annotations
 
+import datetime as dt
 import re
-import time
 import unicodedata
 from dataclasses import dataclass
 from typing import Optional
@@ -21,96 +22,107 @@ def _plain(s: str) -> str:
     return "".join(c for c in s if unicodedata.category(c) != "Mn").lower()
 
 
-IN_WORDS = r"(?:depose|deposer|depot|ajoute|ajouter|verse|donne|envoye|transfere|deposit(?:ed)?|added)"
-OUT_WORDS = r"(?:retire|retirer|retrait|preleve|withdr[ae]w(?:n)?|removed)"
-AMOUNT = r"(\d[\d\s.,']*\d|\d)\s*([km]?)\s*(?:\$|dollars?|money|pieces?|coins?)?"
-PSEUDO = r"([a-z0-9_]{3,16})"
+MONTHS = {"jan": 1, "fev": 2, "mar": 3, "avr": 4, "mai": 5, "juin": 6, "juil": 7, "aou": 8, "sep": 9,
+          "oct": 10, "nov": 11, "dec": 12, "feb": 2, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8}
 
-# « Pseudo a déposé 1000$ » / « Pseudo vient de déposer 1000$ » / « Pseudo : dépôt de 1000$ »
-RE_THIRD = re.compile(PSEUDO + r"\s*:?\s*(?:a|vient de|has|just)?\s*(?:" + IN_WORDS + r"|(" + OUT_WORDS + r"))"
-                      r"\s*(?:de|d'|of)?\s*" + AMOUNT)
-# « Vous avez déposé 1000$ » / « You deposited 1000$ »
-RE_SELF = re.compile(r"(?:vous avez|tu as|you have|you)\s*(?:" + IN_WORDS + r"|(" + OUT_WORDS + r"))"
-                     r"\s*(?:de|d'|of)?\s*" + AMOUNT)
-NOT_PSEUDO = {"vous", "tu", "you", "faction", "banque", "bank", "argent", "joueur", "le", "la", "les", "un", "une",
-              "a", "de", "du", "f", "info", "money"}
+ROW_RE = re.compile(
+    r"([A-Za-z0-9_]{3,16})\s*[\[(|]\s*([^\]\)|]{1,20}?)\s*[\])|]\s*"     # pseudo [grade]
+    r"(\d{1,2})\s*([A-Za-zÀ-ÿ]{3,9})\.?\s*,?\s*(\d{4})\s*"              # 29 nov., 2026
+    r"([+\-−–—~])?\s*(\d[\d\s.,]*?)\s*\$")                               # +20 000 $
 
 
-def parse_amount(num: str, suffix: str = "") -> Optional[float]:
-    t = num.replace(" ", "").replace("'", "").replace(" ", "")
-    if "," in t and "." in t:
-        t = t.replace(",", "") if t.rfind(".") > t.rfind(",") else t.replace(".", "").replace(",", ".")
-    elif "," in t:
-        t = t.replace(",", ".") if len(t.split(",")[-1]) <= 2 else t.replace(",", "")
-    elif t.count(".") > 1 or (t.count(".") == 1 and len(t.split(".")[-1]) == 3 and not suffix):
-        t = t.replace(".", "")
+@dataclass(frozen=True)
+class BankRow:
+    person: str
+    grade: str
+    day: str        # AAAA-MM-JJ
+    amount: float   # signé : + dépôt, - retrait
+
+    @property
+    def key(self) -> tuple:
+        return (self.person.lower(), self.day, self.amount)
+
+
+def _month(word: str) -> Optional[int]:
+    w = _plain(word)
+    for k in sorted(MONTHS, key=len, reverse=True):
+        if w.startswith(k):
+            return MONTHS[k]
+    return None
+
+
+def _amount(num: str) -> Optional[float]:
+    t = re.sub(r"\s", "", num)
+    if "," in t and len(t.split(",")[-1]) <= 2:
+        t = t.replace(".", "").replace(",", ".")
+    else:
+        t = t.replace(",", "").replace(".", "")
     try:
         v = float(t)
     except ValueError:
         return None
-    v *= {"k": 1_000, "m": 1_000_000}.get(suffix, 1)
-    return round(v, 2) if v > 0 else None
+    return v if v > 0 else None
 
 
-@dataclass
-class GameMove:
-    kind: str     # "entree" | "sortie"
-    member: str
-    amount: float
-    line: str
+def parse_bank_line(line: str) -> Optional[BankRow]:
+    m = ROW_RE.search(line)
+    if not m:
+        return None
+    person, grade, d, mon, year, sign, num = m.groups()
+    month = _month(mon)
+    amount = _amount(num)
+    if month is None or amount is None or sign is None or sign == "~":
+        return None   # signe illisible : on ne devine pas dépôt / retrait
+    try:
+        day = dt.date(int(year), month, int(d))
+    except ValueError:
+        return None
+    return BankRow(person, grade.strip(), day.isoformat(), -amount if sign != "+" else amount)
 
 
-def parse_line(line: str, me: str = "") -> Optional[GameMove]:
-    raw = line.strip()
-    low = _plain(raw)
-    m = RE_SELF.search(low)
-    if m:
-        amount = parse_amount(m.group(2), m.group(3))
-        if amount:
-            return GameMove("sortie" if m.group(1) else "entree", me, amount, raw)
-    for m in RE_THIRD.finditer(low):
-        who = m.group(1)
-        if who in NOT_PSEUDO:
+def parse_bank_text(text: str) -> list[BankRow]:
+    """Lignes lues, dans l'ordre de l'écran (la plus récente en haut)."""
+    return [r for r in (parse_bank_line(line) for line in text.splitlines()) if r is not None]
+
+
+def preprocess_bank(img):
+    """Texte clair (blanc, vert ou rouge) sur fond sombre -> texte noir sur blanc, agrandi x3."""
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(img.convert("RGB")).astype("int16")
+    g = (255 - a.max(axis=2)).clip(0, 255).astype("uint8")
+    out = Image.fromarray(g)
+    return out.resize((out.width * 3, out.height * 3), Image.LANCZOS)
+
+
+def align(known: list[tuple], seen: list[tuple]) -> Optional[int]:
+    """Décalage s tel que seen[j] == known[j + s] sur toute la partie commune (au moins 2 lignes,
+    ou toutes si moins). Les deux listes vont de la plus récente à la plus ancienne.
+    s < 0 : les -s premières lignes vues sont nouvelles (au-dessus de l'historique connu)."""
+    if not known or not seen:
+        return None
+    best = None
+    for s in range(-(len(seen) - 1), len(known)):
+        pairs = [(j, j + s) for j in range(len(seen)) if 0 <= j + s < len(known)]
+        if len(pairs) < min(2, len(seen), len(known)):
             continue
-        amount = parse_amount(m.group(3), m.group(4))
-        if not amount:
-            continue
-        # garde la casse d'origine du pseudo
-        i = low.find(who)
-        name = raw[i:i + len(who)] if i >= 0 and len(raw) == len(low) else who
-        return GameMove("sortie" if m.group(2) else "entree", name, amount, raw)
-    return None
+        if all(seen[j] == known[k] for j, k in pairs):
+            score = (len(pairs), -abs(s))
+            if best is None or score > best[0]:
+                best = (score, s)
+    return None if best is None else best[1]
 
 
-def parse_text(text: str, me: str = "") -> list[GameMove]:
-    out = []
-    for line in text.splitlines():
-        mv = parse_line(line, me)
-        if mv:
-            out.append(mv)
-    return out
-
-
-class Deduper:
-    """Une ligne de chat reste affichée plusieurs secondes et est relue à chaque capture : on ne la
-    compte qu'une fois. Une ligne identique n'est recomptée qu'après `hold` secondes sans la voir."""
-
-    def __init__(self, hold: float = 90.0):
-        self.hold = hold
-        self.seen: dict[tuple, float] = {}
-
-    def new(self, moves: list[GameMove], now: Optional[float] = None) -> list[GameMove]:
-        now = time.time() if now is None else now
-        fresh = []
-        counts: dict[tuple, int] = {}
-        for mv in moves:
-            key = (mv.kind, mv.member.lower(), mv.amount)
-            counts[key] = counts.get(key, 0) + 1
-            k2 = key + (counts[key],)   # deux lignes identiques visibles en même temps = 2 mouvements
-            last = self.seen.get(k2)
-            if last is None or now - last > self.hold:
-                fresh.append(mv)
-            self.seen[k2] = now
-        for k in [k for k, t in self.seen.items() if now - t > self.hold * 2]:
-            del self.seen[k]
-        return fresh
+def new_rows(known: list[tuple], seen: list[BankRow]) -> Optional[tuple[list[BankRow], list[BankRow]]]:
+    """(nouvelles lignes au-dessus de l'historique connu, lignes plus anciennes en dessous),
+    ou None si les lignes vues ne se raccordent pas à l'historique connu."""
+    if not seen:
+        return [], []
+    if not known:
+        return list(seen), []
+    s = align(known, [r.key for r in seen])
+    if s is None:
+        return None
+    top = seen[:-s] if s < 0 else []
+    older = seen[len(known) - s:] if len(seen) + s > len(known) else []
+    return top, older

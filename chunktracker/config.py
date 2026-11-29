@@ -68,7 +68,6 @@ DEFAULTS = {
     "treasury": {
         "zone": None,               # zone du chat / de la banque de faction à lire
         "auto": False,              # lecture en jeu activée
-        "hold_s": 90,               # une ligne identique n'est recomptée qu'après ce délai
     },
     "hotkeys": {                    # touches globales (n'utilise pas de hook clavier)
         "mark_cycle": "F6",         # base trouvée -> à revoir -> rien ici -> (aucune)

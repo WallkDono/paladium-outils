@@ -11,6 +11,7 @@ Semaines : du lundi au dimanche (semaine ISO), identifiées par la date du lundi
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import time
 import uuid
 from dataclasses import dataclass
@@ -106,6 +107,13 @@ class Treasury:
                   note=m.get("note", ""), by=m.get("by", ""), at=m.get("at", 0))
              for k, m in moves.items() if not m.get("del")),
             key=lambda m: (m.day, m.at))
+        # historique de la banque déjà importé (lignes supprimées comprises, pour ne pas les réimporter),
+        # du plus récent au plus ancien
+        self._raw = moves
+        bank = sorted((m for m in moves.values() if "bank_seq" in m), key=lambda m: -m["bank_seq"])
+        self.bank_known = [(m.get("member", "").lower(), m["day"],
+                            float(m["amount"]) if m["kind"] == "entree" else -float(m["amount"])) for m in bank]
+        self.bank_seq = (bank[-1]["bank_seq"], bank[0]["bank_seq"]) if bank else (0, 0)
         self.dues = {w: float(e["amount"]) for w, e in dues.items() if e.get("amount") is not None}
         self.members = {n: e for n, e in members.items() if not e.get("del")}
 
@@ -139,12 +147,10 @@ class Treasury:
         return mid
 
     def delete(self, move_id: str):
-        cur = next((m for m in self.moves if m.id == move_id), None)
-        if cur is None:
+        cur = self._raw.get(move_id)
+        if cur is None or cur.get("del"):
             return
-        self.mine["moves"][move_id] = {"kind": cur.kind, "amount": cur.amount, "day": cur.day,
-                                       "member": cur.member, "note": cur.note, "by": cur.by,
-                                       "at": time.time(), "del": True}
+        self.mine["moves"][move_id] = {**cur, "at": time.time(), "del": True}
         self.save()
 
     def set_due(self, week: str, amount: Optional[float]):
@@ -169,12 +175,29 @@ class Treasury:
         low = norm_member(name).lower()
         return next((n for n in self.members if n.lower() == low), None)
 
-    def recent_similar(self, kind: str, member: str, amount: float, within: float = 180.0) -> bool:
-        """Un mouvement identique a-t-il été saisi il y a peu (par exemple lu en jeu par un coéquipier) ?"""
+    def import_bank(self, top: list, older: list) -> int:
+        """Ajoute des lignes lues dans l'historique de la banque (objets avec person, day, amount signé).
+        `top` : nouvelles lignes au-dessus de l'historique connu ; `older` : lignes plus anciennes.
+        Les identifiants ne dépendent que du contenu et de la position : deux joueurs qui importent
+        les mêmes lignes produisent les mêmes mouvements (pas de doublon après synchro)."""
+        lo, hi = self.bank_seq
+        if not self.bank_known:
+            lo, hi = 1, 0
+        rows = [(hi + len(top) - i, r) for i, r in enumerate(top)] + \
+               [(lo - 1 - i, r) for i, r in enumerate(older)]
         now = time.time()
-        low = norm_member(member).lower()
-        return any(m.kind == kind and m.member.lower() == low and abs(m.amount - amount) < 0.005
-                   and now - m.at < within for m in self.moves)
+        for seq, r in rows:
+            kind = "entree" if r.amount > 0 else "sortie"
+            name = self.member_key(r.person) or norm_member(r.person)
+            mid = "b" + hashlib.sha1(f"{seq}|{name.lower()}|{r.day}|{r.amount}".encode()).hexdigest()[:11]
+            self.mine["moves"][mid] = {"kind": kind, "amount": round(abs(r.amount), 2), "day": r.day,
+                                       "member": name, "note": "banque de faction", "by": self.player,
+                                       "at": now, "bank_seq": seq}
+            if kind == "entree" and self.member_key(name) is None:
+                self._set_member(name, week_of(dt.date.fromisoformat(r.day)))
+        if rows:
+            self.save()
+        return len(rows)
 
     # ---------- calculs ----------
     def balance(self) -> float:
@@ -192,15 +215,21 @@ class Treasury:
         rows = []
         for name, since in names.items():
             low = name.lower()
-            gifts = [m for m in self.moves if m.kind == "entree" and m.member.lower() == low]
+            # ses retraits sont déduits de ce qu'il a donné (choix de Mathis, 29/11/2026)
+            own = [m for m in self.moves if m.member.lower() == low]
+            gifts = [m for m in own if m.kind == "entree"]
             since = since or (gifts[0].week if gifts else week)
             due = sum(self.dues.get(w, 0.0) for w in weeks_between(since, week)) if since <= week else 0.0
+
+            def net(ms):
+                return round(sum(m.amount if m.kind == "entree" else -m.amount for m in ms), 2)
+
             rows.append(MemberRow(
                 name=name,
-                total=round(sum(m.amount for m in gifts), 2),
-                week=round(sum(m.amount for m in gifts if m.week == week), 2),
+                total=net(own),
+                week=net(m for m in own if m.week == week),
                 due=round(due, 2),
-                given_until=round(sum(m.amount for m in gifts if m.week <= week), 2)))
+                given_until=net(m for m in own if m.week <= week)))
         rows.sort(key=lambda r: (-r.remaining, r.name.lower()))
         return rows
 
@@ -209,10 +238,10 @@ class Treasury:
         weeks = sorted({m.week for m in self.moves if m.kind == "entree"} | set(self.dues))
         mat: dict[str, dict[str, float]] = {}
         for m in self.moves:
-            if m.kind == "entree":
+            if m.kind == "entree" or self.member_key(m.member):
                 key = self.member_key(m.member) or m.member
                 row = mat.setdefault(key, {})
-                row[m.week] = round(row.get(m.week, 0.0) + m.amount, 2)
+                row[m.week] = round(row.get(m.week, 0.0) + (m.amount if m.kind == "entree" else -m.amount), 2)
         for n in self.members:
             mat.setdefault(n, {})
         return weeks, mat

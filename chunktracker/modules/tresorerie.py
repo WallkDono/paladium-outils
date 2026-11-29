@@ -10,12 +10,12 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from .. import ocr, theme, winutil
 from ..inventory import fmt_price, parse_price
 from ..treasury import Treasury, shift_week, week_label, week_of
-from ..treasuryreader import Deduper, parse_text
+from ..treasuryreader import new_rows, parse_bank_text, preprocess_bank
 from .chunk_tracker import RegionSelector
 from .inventory_value import _style_tree
 
-ZONE_MSG = ("Trace un rectangle autour du chat (ou du menu de la banque de faction) là où s'affichent "
-            "les dépôts et retraits — Échap pour annuler")
+ZONE_MSG = ("Ouvre Faction → Banque, puis trace un rectangle autour des LIGNES de l'historique des "
+            "transactions (de Personne à Montant, sans l'en-tête) — Échap pour annuler")
 
 ID = "tresorerie"
 NAME = "Trésorerie de faction"
@@ -107,7 +107,7 @@ class TreasuryWindow(tk.Toplevel):
 
         game = theme.panel(self)
         game.pack(fill="x", padx=12, pady=6)
-        theme.label(game, "Lecture depuis le jeu", font=theme.FONT_B, bg=theme.PANEL).grid(row=0, column=0, sticky="w")
+        theme.label(game, "Lecture de la banque de faction", font=theme.FONT_B, bg=theme.PANEL).grid(row=0, column=0, sticky="w")
         self.b_reader = theme.button(game, "Activer la lecture", self.toggle_reader, primary=True)
         self.b_reader.grid(row=0, column=1, padx=6)
         theme.button(game, "Choisir la zone…", self.pick_zone).grid(row=0, column=2, padx=6)
@@ -142,7 +142,7 @@ class TreasuryWindow(tk.Toplevel):
         for i in range(3):
             act.columnconfigure(i, weight=1)
         theme.label(self, "Double-clic sur un membre pour ajouter un don. « Reste à donner » = montants dus depuis "
-                          "son arrivée jusqu'à la semaine affichée, moins ce qu'il a donné.",
+                          "son arrivée jusqu'à la semaine affichée, moins ce qu'il a donné (ses retraits sont déduits).",
                     muted=True, font=theme.FONT_S, wraplength=680, justify="left").pack(anchor="w", padx=12,
                                                                                        pady=(2, 10))
 
@@ -208,9 +208,11 @@ class TreasuryWindow(tk.Toplevel):
     # ------------------------------------------------------------ lecture en jeu
     def _reader_info(self, extra: str = ""):
         if not self.tcfg.get("zone"):
-            txt = "Choisis d'abord la zone du chat (ou du menu de la banque) où s'affichent les dépôts et retraits."
+            txt = ("Ouvre la banque de faction en jeu, puis « Choisir la zone… » autour des lignes de "
+                   "l'historique des transactions.")
         elif self.reader_stop is not None:
-            txt = "● Lecture active : chaque dépôt ou retrait affiché en jeu est ajouté automatiquement."
+            txt = ("● Lecture active : quand tu ouvres la banque en jeu, les nouvelles lignes de l'historique "
+                   "sont ajoutées toutes seules.")
         else:
             txt = "Lecture coupée."
         self.l_reader.configure(text=txt + (("\n" + extra) if extra else ""))
@@ -237,17 +239,9 @@ class TreasuryWindow(tk.Toplevel):
         return self.engine
 
     def _read_zone(self, grabber):
-        from PIL import Image
         img = grabber.grab(self.tcfg["zone"])
-        best_text, best = "", []
-        for f in ("ombre", "blanc"):
-            clean, _ = ocr.preprocess(img, f)
-            clean = clean.resize((clean.width * 2, clean.height * 2), Image.LANCZOS)
-            text = self.engine.read_text(clean)
-            moves = parse_text(text, self.app.config.player)
-            if len(moves) > len(best) or not best_text:
-                best_text, best = text, moves
-        return best_text, best, img
+        text = self.engine.read_text(preprocess_bank(img))
+        return text, parse_bank_text(text), img
 
     def toggle_reader(self):
         if self.reader_stop is not None:
@@ -263,17 +257,19 @@ class TreasuryWindow(tk.Toplevel):
             return
         self.tcfg["auto"] = True
         stop = self.reader_stop = threading.Event()
-        dedup = Deduper(float(self.tcfg.get("hold_s", 90)))
 
         def work():
             g = ocr.Grabber()
+            prev = None
             try:
                 while not stop.is_set():
                     if winutil.game_active():
                         try:
-                            _, moves, _ = self._read_zone(g)
-                            for mv in dedup.new(moves):
-                                self.reader_q.put(("move", mv))
+                            _, rows, _ = self._read_zone(g)
+                            # même lecture deux fois de suite = fiable (pas pendant un défilement)
+                            if rows and rows == prev:
+                                self.reader_q.put(("rows", rows))
+                            prev = rows
                         except Exception as e:
                             self.reader_q.put(("err", str(e)))
                     stop.wait(1.0)
@@ -292,28 +288,31 @@ class TreasuryWindow(tk.Toplevel):
     def _poll_reader(self):
         if not self.winfo_exists():
             return
-        added = []
+        last = None
         while True:
             try:
-                kind, val = self.reader_q.get_nowait()
+                last = self.reader_q.get_nowait()
             except queue.Empty:
                 break
-            if kind == "err":
-                self._reader_info("⚠ " + val)
-                continue
-            mv = val
-            member = mv.member or (self.app.config.player if mv.kind == "entree" else "")
-            if not member and mv.kind == "entree":
-                continue
-            key = self.t.member_key(member) or member
-            if self.t.recent_similar(mv.kind, key, mv.amount):   # déjà saisi (par un coéquipier par ex.)
-                continue
-            self.t.add(mv.kind, mv.amount, key, "lu en jeu", dt.date.today())
-            added.append(f"{'+' if mv.kind == 'entree' else '−'} {money(mv.amount)} {key}")
-        if added:
-            self.refresh()
-            self._reader_info("Dernier ajout : " + " · ".join(added[-3:]) + dt.datetime.now().strftime("  (%H:%M)"))
+            if last[0] == "err":
+                self._reader_info("⚠ " + last[1])
+                last = None
+        if last is not None:
+            self._import(last[1])
         self.after(500, self._poll_reader)
+
+    def _import(self, rows):
+        self.t.refresh()   # récupère d'abord ce que les coéquipiers ont déjà importé
+        res = new_rows(self.t.bank_known, rows)
+        if res is None:
+            self._reader_info("Ces lignes ne se raccordent pas à l'historique déjà connu : fais défiler la liste "
+                              "jusqu'à voir des lignes déjà importées, puis remonte doucement.")
+            return
+        top, older = res
+        n = self.t.import_bank(top, older)
+        if n:
+            self.refresh()
+            self._reader_info(f"{n} ligne(s) ajoutée(s) depuis la banque" + dt.datetime.now().strftime(" à %H:%M"))
 
     def test_reader(self):
         if not self.tcfg.get("zone"):
@@ -321,17 +320,17 @@ class TreasuryWindow(tk.Toplevel):
             return
         if self._engine() is None:
             return
-        self._reader_info("Test dans 3 s : mets Paladium au premier plan avec le message de dépôt visible…")
+        self._reader_info("Test dans 3 s : mets Paladium au premier plan, banque de faction ouverte…")
 
         def run():
             from PIL import ImageTk
             g = ocr.Grabber()
             try:
-                text, moves, img = self._read_zone(g)
+                text, rows, img = self._read_zone(g)
             finally:
                 g.close()
             win = tk.Toplevel(self)
-            theme.style_window(win, "Test de lecture de la trésorerie")
+            theme.style_window(win, "Test de lecture de la banque")
             im = img.copy()
             im.thumbnail((700, 300))
             win._ph = ImageTk.PhotoImage(im)
@@ -339,15 +338,15 @@ class TreasuryWindow(tk.Toplevel):
             t = tk.Text(win, height=8, width=80, bg=theme.PANEL, fg=theme.FG, font=theme.MONO, relief="flat")
             t.insert("1.0", text.strip() or "(aucun texte lu)")
             t.pack(padx=10)
-            if moves:
-                msg = "✔ " + " · ".join(f"{'Entrée' if m.kind == 'entree' else 'Sortie'} {money(m.amount)} "
-                                         f"{m.member or '(toi)'}" for m in moves) + "  (test : rien n'est enregistré)"
-                theme.label(win, msg, fg=theme.GOOD, font=theme.FONT_B, wraplength=680,
-                            justify="left").pack(anchor="w", padx=10, pady=8)
+            if rows:
+                msg = f"✔ {len(rows)} ligne(s) reconnue(s) (test : rien n'est enregistré) :\n" + "\n".join(
+                    f"{r.person}  {dt.date.fromisoformat(r.day).strftime('%d/%m/%Y')}  "
+                    f"{'+' if r.amount > 0 else '−'}{money(abs(r.amount))}" for r in rows)
+                theme.label(win, msg, fg=theme.GOOD, font=theme.FONT_B, justify="left").pack(anchor="w", padx=10, pady=8)
             else:
-                theme.label(win, "✘ Aucun dépôt ou retrait reconnu. Envoie-moi une capture de cette fenêtre pour que "
-                                 "j'adapte la lecture au message de Paladium.", fg=theme.BAD, wraplength=680,
-                            justify="left").pack(anchor="w", padx=10, pady=8)
+                theme.label(win, "✘ Aucune ligne reconnue. Vérifie que la zone entoure bien les lignes de "
+                                 "l'historique, ou envoie-moi une capture de cette fenêtre.", fg=theme.BAD,
+                            wraplength=680, justify="left").pack(anchor="w", padx=10, pady=8)
             self._reader_info()
 
         self.after(3000, run)
