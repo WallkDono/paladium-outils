@@ -1,0 +1,116 @@
+"""Petites fonctions Windows (via ctypes, sans hook ni injection)."""
+from __future__ import annotations
+
+import queue
+import sys
+import threading
+
+IS_WIN = sys.platform == "win32"
+
+if IS_WIN:
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+
+
+def set_dpi_aware() -> None:
+    """Pour que les coordonnées de capture correspondent aux vrais pixels de l'écran."""
+    if not IS_WIN:
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        try:
+            user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+GWL_EXSTYLE = -20
+WS_EX_LAYERED = 0x00080000
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_NOACTIVATE = 0x08000000
+WS_EX_TOPMOST = 0x00000008
+
+
+def make_click_through(tk_window) -> None:
+    """La fenêtre laisse passer les clics de souris vers le jeu et ne prend jamais le focus."""
+    if not IS_WIN:
+        return
+    tk_window.update_idletasks()
+    hwnd = user32.GetParent(tk_window.winfo_id()) or tk_window.winfo_id()
+    get = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+    set_ = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+    get.restype = ctypes.c_ssize_t
+    set_.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    style = get(hwnd, GWL_EXSTYLE)
+    set_(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW
+         | WS_EX_NOACTIVATE | WS_EX_TOPMOST)
+
+
+# ---------------------------------------------------------------- touches globales
+
+VK = {f"F{i}": 0x6F + i for i in range(1, 25)}
+VK.update({"INSERT": 0x2D, "HOME": 0x24, "END": 0x23, "PAGEUP": 0x21, "PAGEDOWN": 0x22,
+           "PAUSE": 0x13, "SCROLLLOCK": 0x91})
+VK.update({f"NUM{i}": 0x60 + i for i in range(10)})
+VK.update({chr(c): c for c in range(ord("A"), ord("Z") + 1)})
+VK.update({str(i): 0x30 + i for i in range(10)})
+MODS = {"ALT": 0x1, "CTRL": 0x2, "SHIFT": 0x4, "WIN": 0x8}
+MOD_NOREPEAT = 0x4000
+WM_HOTKEY = 0x0312
+
+
+def parse_hotkey(text: str) -> tuple[int, int] | None:
+    """'Ctrl+Shift+F6' -> (modificateurs, code touche)."""
+    parts = [p.strip().upper() for p in text.replace("-", "+").split("+") if p.strip()]
+    if not parts:
+        return None
+    mods = 0
+    for p in parts[:-1]:
+        if p not in MODS:
+            return None
+        mods |= MODS[p]
+    vk = VK.get(parts[-1])
+    return (mods, vk) if vk else None
+
+
+class HotkeyThread(threading.Thread):
+    """Raccourcis globaux via RegisterHotKey : Windows nous prévient quand la touche est
+    pressée, sans espionner le clavier. Les événements arrivent dans `events` (une queue)."""
+
+    def __init__(self, bindings: dict[str, str]):
+        super().__init__(daemon=True)
+        self.bindings = bindings
+        self.events: "queue.Queue[str]" = queue.Queue()
+        self.failed: list[str] = []
+        self._tid = None
+        self._ready = threading.Event()
+
+    def run(self):
+        if not IS_WIN:
+            self._ready.set()
+            return
+        self._tid = ctypes.windll.kernel32.GetCurrentThreadId()
+        ids = {}
+        for i, (action, combo) in enumerate(self.bindings.items(), start=1):
+            hk = parse_hotkey(combo or "")
+            if hk and user32.RegisterHotKey(None, i, hk[0] | MOD_NOREPEAT, hk[1]):
+                ids[i] = action
+            elif combo:
+                self.failed.append(f"{action} ({combo})")
+        self._ready.set()
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == WM_HOTKEY and msg.wParam in ids:
+                self.events.put(ids[msg.wParam])
+        for i in ids:
+            user32.UnregisterHotKey(None, i)
+
+    def wait_ready(self, timeout=2.0):
+        self._ready.wait(timeout)
+
+    def stop(self):
+        if IS_WIN and self._tid:
+            user32.PostThreadMessageW(self._tid, 0x0012, 0, 0)  # WM_QUIT
