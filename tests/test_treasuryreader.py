@@ -87,3 +87,25 @@ def test_ocr_tolerance_and_reimport():
         top, older = new_rows(t.bank_known, [R("TirixL2L", 30), R("TirixL2L", 100), R("Bob", -50)])
         assert t.import_bank(top, older) == 3 and len(t.moves) == 3
         assert next(m for m in t.moves if m.amount == 50).comment == "Amélioration faction"
+
+
+def test_stitch_scroll_and_many_new_rows():
+    from chunktracker.treasuryreader import stitch
+    full = [R(c, i) for i, c in enumerate("abcdefghijklmnop", start=1)]
+    s = []
+    for start in (0, 3, 6, 9):
+        s = stitch(s, full[start:start + 6])
+    assert [r.person for r in s] == list("abcdefghijklmno")
+    with tempfile.TemporaryDirectory() as d:
+        t = Treasury(Path(d), "Mathis")
+        t.import_bank(full[10:16], [])                 # k..p déjà importées
+        session = []
+        for start in (0, 4, 8):                       # 10 nouvelles lignes : on descend jusqu'aux connues
+            session = stitch(session, full[start:start + 6])
+            res = new_rows(t.bank_known, session)
+            if start < 8:
+                assert res is None
+        top, older = res
+        assert [r.person for r in top] == list("abcdefghij") and t.import_bank(top, older) == 10
+        t.reset_bank(keep_comments=False)
+        assert t.bank_known == []

@@ -177,13 +177,14 @@ class Treasury:
         self.mine["moves"][move_id] = {**cur, "at": time.time(), "del": True}
         self.save()
 
-    def reset_bank(self):
+    def reset_bank(self, keep_comments: bool = True):
         """Oublie les lignes importées depuis la banque (pour les relire). Elles sont marquées supprimées
         et ne servent plus de repère ; les lignes relues reprennent leurs commentaires."""
         now = time.time()
         for mid, m in self._raw.items():
             if "bank_seq" in m and not m.get("bank_reset"):
-                self.mine["moves"][mid] = {**m, "at": now, "del": True, "bank_reset": True}
+                self.mine["moves"][mid] = {**m, "at": now, "del": True, "bank_reset": True,
+                                           **({} if keep_comments else {"comment": ""})}
         self.save()
 
     def set_comment(self, move_id: str, comment: str):

@@ -10,7 +10,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from .. import ocr, theme, winutil
 from ..inventory import fmt_price, parse_price
 from ..treasury import Treasury, shift_week, week_label, week_of
-from ..treasuryreader import new_rows, parse_bank_text, preprocess_bank
+from ..treasuryreader import new_rows, parse_bank_text, preprocess_bank, stitch
 from .chunk_tracker import RegionSelector
 from .inventory_value import _style_tree
 
@@ -114,7 +114,7 @@ class TreasuryWindow(tk.Toplevel):
         self.b_reader.grid(row=0, column=1, padx=6)
         theme.button(game, "Choisir la zone…", self.pick_zone).grid(row=0, column=2, padx=6)
         theme.button(game, "Tester (3 s)", self.test_reader).grid(row=0, column=3)
-        theme.button(game, "Réimporter la banque", self.reimport).grid(row=0, column=4, padx=6)
+        theme.button(game, "Repartir à zéro", self.reimport).grid(row=0, column=4, padx=6)
         self.l_reader = theme.label(game, "", muted=True, font=theme.FONT_S, bg=theme.PANEL, wraplength=880,
                                     justify="left")
         self.l_reader.grid(row=1, column=0, columnspan=5, sticky="w", pady=(4, 0))
@@ -317,14 +317,14 @@ class TreasuryWindow(tk.Toplevel):
             try:
                 while not stop.is_set():
                     if not winutil.game_active():
-                        self.reader_q.put(("idle", "en attente : Paladium n'est pas au premier plan"))
+                        self.reader_q.put(("none", "en attente : Paladium n'est pas au premier plan"))
                         prev = None
                     else:
                         try:
                             _, rows, _ = self._read_zone(g)
                             # même lecture deux fois de suite = fiable (pas pendant un défilement)
                             if not rows:
-                                self.reader_q.put(("idle", "aucune ligne lue (banque fermée ou zone mal placée ?)"))
+                                self.reader_q.put(("none", "aucune ligne lue (banque fermée ou zone mal placée ?)"))
                             elif rows == prev:
                                 self.reader_q.put(("rows", rows))
                             else:
@@ -355,7 +355,11 @@ class TreasuryWindow(tk.Toplevel):
             except queue.Empty:
                 break
             if kind == "rows":
-                rows = val
+                self._session = stitch(getattr(self, "_session", []), val)
+                rows = self._session
+            elif kind == "none":       # banque fermée : la prochaine ouverture repart d'un nouvel écran
+                self._session = []
+                status = val
             elif kind == "err":
                 status = "⚠ " + val
             else:
@@ -371,9 +375,17 @@ class TreasuryWindow(tk.Toplevel):
         self.t.refresh()   # récupère d'abord ce que les coéquipiers ont déjà importé
         res = new_rows(self.t.bank_known, rows)
         if res is None:
-            return (f"{len(rows)} ligne(s) lue(s), mais elles ne se raccordent pas à l'historique déjà importé. "
-                    "Fais défiler la liste jusqu'à revoir des lignes déjà importées, ou clique sur "
-                    "« Réimporter la banque ».")
+            if not getattr(self, "_logged_mismatch", False):
+                from .. import journal
+                fmt = lambda k: f"{k[0]} {k[1]} {k[2]:+.2f}"  # noqa: E731
+                journal.write("Banque : lignes non raccordées",
+                              "Déjà importées (les plus récentes) :\n" + "\n".join(fmt(k) for k in self.t.bank_known[:12])
+                              + "\nVues à l'écran :\n" + "\n".join(fmt(r.key) for r in rows[:12]))
+                self._logged_mismatch = True
+            return (f"{len(rows)} ligne(s) vue(s) depuis l'ouverture de la banque, mais elles ne se raccordent pas "
+                    "encore à l'historique déjà importé. Fais défiler doucement vers le bas jusqu'aux lignes déjà "
+                    "importées (elles seront alors toutes ajoutées), ou clique sur « Repartir à zéro ».")
+        self._logged_mismatch = False
         top, older = res
         n = self.t.import_bank(top, older)
         if n:
@@ -384,12 +396,15 @@ class TreasuryWindow(tk.Toplevel):
 
     def reimport(self):
         if not messagebox.askyesno(
-                "Réimporter la banque", "Oublier les lignes déjà importées depuis la banque et les relire ?\n\n"
-                "Les lignes de la banque seront retirées de la trésorerie (pour toute l'équipe), puis relues "
-                "dès que tu ouvres la banque en jeu. Les commentaires déjà mis sont gardés. Les entrées et "
-                "sorties saisies à la main ne bougent pas.", parent=self):
+                "Repartir à zéro", "Oublier tout l'historique déjà importé depuis la banque ?\n\n"
+                "Les lignes de la banque sont retirées de la trésorerie (pour toute l'équipe), puis relues "
+                "dès que tu ouvres la banque en jeu : fais alors défiler la liste doucement jusqu'en bas pour "
+                "tout récupérer. Les entrées et sorties saisies à la main ne bougent pas.", parent=self):
             return
-        self.t.reset_bank()
+        keep = messagebox.askyesno("Commentaires", "Garder les commentaires déjà mis (ex. « Amélioration "
+                                                   "faction ») sur les lignes relues ?", parent=self)
+        self.t.reset_bank(keep_comments=keep)
+        self._session = []
         self._last_added = ""
         self.refresh()
         if self.reader_stop is None:

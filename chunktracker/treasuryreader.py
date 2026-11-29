@@ -140,3 +140,17 @@ def new_rows(known: list[tuple], seen: list[BankRow]) -> Optional[tuple[list[Ban
     top = seen[:-s] if s < 0 else []
     older = seen[len(known) - s:] if len(seen) + s > len(known) else []
     return top, older
+
+
+def stitch(session: list[BankRow], seen: list[BankRow]) -> list[BankRow]:
+    """Recolle les écrans successifs pendant que le joueur fait défiler la liste (banque ouverte) :
+    renvoie la liste complète vue depuis l'ouverture, de la plus récente à la plus ancienne."""
+    if not session:
+        return list(seen)
+    s = align([r.key for r in session], [r.key for r in seen])
+    if s is None:
+        return list(seen)          # saut dans la liste : on recommence à partir de cet écran
+    out = list(seen[:-s]) + list(session) if s < 0 else list(session)
+    if len(seen) > len(session) - s:          # lignes plus anciennes que la fin de la session
+        out += seen[len(session) - s:]
+    return out
