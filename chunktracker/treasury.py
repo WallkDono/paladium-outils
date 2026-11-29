@@ -146,7 +146,7 @@ class Treasury:
                       key=lambda m: -m["bank_seq"])
         self.bank_known = [(m.get("member", "").lower(), m["day"],
                             float(m["amount"]) if m["kind"] == "entree" else -float(m["amount"])) for m in bank]
-        self.bank_seq = (bank[-1]["bank_seq"], bank[0]["bank_seq"]) if bank else (0, 0)
+        self.bank_seqs = [float(m["bank_seq"]) for m in bank]
         self.dues = {w: float(e["amount"]) for w, e in dues.items() if e.get("amount") is not None}
         self.members = {n: e for n, e in members.items() if not e.get("del")}
 
@@ -243,9 +243,9 @@ class Treasury:
         low = norm_member(name).lower()
         return next((n for n in self.members if n.lower() == low), None)
 
-    def import_bank(self, top: list, older: list) -> int:
-        """Ajoute des lignes lues dans l'historique de la banque (objets avec person, day, amount signé).
-        `top` : nouvelles lignes au-dessus de l'historique connu ; `older` : lignes plus anciennes.
+    def import_bank(self, plan: list) -> int:
+        """Ajoute des lignes lues dans l'historique de la banque : `plan` = [(index, ligne)] venant de
+        treasuryreader.plan_merge (la ligne se place juste avant bank_known[index]).
         Les identifiants ne dépendent que du contenu et de la position : deux joueurs qui importent
         les mêmes lignes produisent les mêmes mouvements (pas de doublon après synchro)."""
         self._comments_by_key: dict = {}
@@ -253,16 +253,30 @@ class Treasury:
             if m.get("bank_reset") and m.get("comment"):
                 amt = float(m["amount"]) if m["kind"] == "entree" else -float(m["amount"])
                 self._comments_by_key.setdefault((m.get("member", "").lower(), m["day"], amt), []).append(m["comment"])
-        lo, hi = self.bank_seq
-        if not self.bank_known:
-            lo, hi = 1, 0
-        rows = [(hi + len(top) - i, r) for i, r in enumerate(top)] + \
-               [(lo - 1 - i, r) for i, r in enumerate(older)]
+        seqs = self.bank_seqs
+        groups: dict[int, list] = {}
+        for idx, r in plan:
+            groups.setdefault(idx, []).append(r)
+        rows = []
+        for idx, rs in groups.items():
+            n = len(rs)
+            newer = seqs[idx - 1] if idx > 0 and seqs else None
+            older = seqs[idx] if idx < len(seqs) else None
+            for k, r in enumerate(rs):
+                if newer is None and older is None:
+                    seq = float(n - k)
+                elif newer is None:
+                    seq = older + (n - k)
+                elif older is None:
+                    seq = newer - (k + 1)
+                else:
+                    seq = newer - (k + 1) * (newer - older) / (n + 1)
+                rows.append((round(seq, 6), r))
         now = time.time()
         for seq, r in rows:
             kind = "entree" if r.amount > 0 else "sortie"
             name = self.member_key(r.person) or self.similar_member(r.person) or norm_member(r.person)
-            mid = "b" + hashlib.sha1(f"{seq}|{name.lower()}|{r.day}|{r.amount}".encode()).hexdigest()[:11]
+            mid = "b" + hashlib.sha1(f"{seq:.6f}|{name.lower()}|{r.day}|{r.amount}".encode()).hexdigest()[:11]
             old = self._raw.get(mid) or {}
             self.mine["moves"][mid] = {"kind": kind, "amount": round(abs(r.amount), 2), "day": r.day,
                                        "member": name, "note": "banque de faction", "by": self.player,

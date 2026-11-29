@@ -27,7 +27,7 @@ MONTHS = {"jan": 1, "fev": 2, "mar": 3, "avr": 4, "mai": 5, "juin": 6, "juil": 7
           "oct": 10, "nov": 11, "dec": 12, "feb": 2, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8}
 
 ROW_RE = re.compile(
-    r"([A-Za-z0-9_]{3,16})\s*[\[(|]\s*([^\]\)|]{1,20}?)\s*[\])|]\s*"     # pseudo [grade]
+    r"([A-Za-z0-9_]{3,16}(?: [A-Za-z0-9_]{1,6})?)\s*[\[(|]\s*([^\]\)|]{1,20}?)\s*[\])|]\s*"  # pseudo [grade]
     r"(\d{1,2})\s*([A-Za-zÀ-ÿ]{3,9})\.?\s*,?\s*(\d{4})\s*"              # 29 nov., 2026
     r"([+\-−–—~])?\s*(\d[\d\s.,]*?)\s*\$")                               # +20 000 $
 
@@ -78,6 +78,9 @@ def parse_bank_line(line: str) -> Optional[BankRow]:
         day = dt.date(int(year), month, int(d))
     except ValueError:
         return None
+    person = person.replace(" ", "_")      # « vadami tv » : le _ lu comme une espace
+    if len(person) > 16:
+        return None
     return BankRow(person, grade.strip(), day.isoformat(), -amount if sign != "+" else amount)
 
 
@@ -127,19 +130,69 @@ def align(known: list[tuple], seen: list[tuple]) -> Optional[int]:
     return None if best is None else best[1]
 
 
-def new_rows(known: list[tuple], seen: list[BankRow]) -> Optional[tuple[list[BankRow], list[BankRow]]]:
-    """(nouvelles lignes au-dessus de l'historique connu, lignes plus anciennes en dessous),
-    ou None si les lignes vues ne se raccordent pas à l'historique connu."""
+def plan_merge(known: list[tuple], seen: list[BankRow]) -> Optional[list[tuple[int, BankRow]]]:
+    """Où placer les lignes vues qui manquent dans l'historique connu.
+
+    Les deux listes vont de la plus récente à la plus ancienne. Renvoie [(index, ligne)] : la ligne
+    va juste avant known[index] (index == len(known) : tout en bas), dans l'ordre de l'écran ;
+    [] si rien de nouveau ; None si les lignes vues ne se raccordent pas (aucun repère sûr).
+
+    Tolère les lignes sautées par l'OCR d'un côté comme de l'autre, et un recouvrement d'une seule
+    ligne entre deux écrans quand la molette fait défiler presque une page entière."""
     if not seen:
-        return [], []
+        return []
     if not known:
-        return list(seen), []
-    s = align(known, [r.key for r in seen])
-    if s is None:
+        return [(0, r) for r in seen]
+    names = {k[0] for k in known}
+
+    def norm_seen(r: BankRow) -> tuple:
+        name = r.person.lower()
+        if name not in names:
+            hits = [n for n in names if similar_name(n, name)]
+            if len(hits) == 1:
+                name = hits[0]
+        return (name, r.day, round(r.amount, 2))
+
+    kk = [(k[0], k[1], round(k[2], 2)) for k in known]
+    sk = [norm_seen(r) for r in seen]
+    blocks = [b for b in SequenceMatcher(None, kk, sk, autojunk=False).get_matching_blocks() if b.size]
+    pairs = [(b.a + n, b.b + n) for b in blocks for n in range(b.size)]
+    good = len(pairs) >= 2 and abs((pairs[-1][0] - pairs[0][0]) - (pairs[-1][1] - pairs[0][1])) <= 3
+    if not good:
+        # recouvrement d'une seule ligne, au bord : la molette a fait défiler presque une page
+        if kk[-1] == sk[0]:
+            return [(len(kk), r) for r in seen[1:]]
+        if sk[-1] == kk[0]:
+            return [(0, r) for r in seen[:-1]]
         return None
-    top = seen[:-s] if s < 0 else []
-    older = seen[len(known) - s:] if len(seen) + s > len(known) else []
-    return top, older
+    (fa, fb), (la, lb) = pairs[0], pairs[-1]
+    plan: list[tuple[int, BankRow]] = []
+    # au-dessus du premier repère : seules les lignes en plus de celles déjà connues sont nouvelles
+    extra_top = fb - fa
+    if extra_top > 0:
+        plan += [(0, seen[j]) for j in range(extra_top)]
+    # entre deux repères : lignes que l'historique connu avait sautées
+    for (pa, pb), (na, nb) in zip(pairs, pairs[1:]):
+        if nb - pb > 1 and na - pa == 1:
+            plan += [(na, seen[j]) for j in range(pb + 1, nb)]
+    # sous le dernier repère : lignes plus anciennes que tout ce qui est connu
+    known_after = len(kk) - la - 1
+    seen_after = len(sk) - lb - 1
+    if seen_after > known_after:
+        plan += [(len(kk), seen[j]) for j in range(lb + 1 + known_after, len(sk))]
+    return plan
+
+
+def apply_plan(session: list[BankRow], plan: list[tuple[int, BankRow]]) -> list[BankRow]:
+    out: list[BankRow] = []
+    by_index: dict[int, list[BankRow]] = {}
+    for idx, r in plan:
+        by_index.setdefault(idx, []).append(r)
+    for i in range(len(session) + 1):
+        out += by_index.get(i, [])
+        if i < len(session):
+            out.append(session[i])
+    return out
 
 
 def stitch(session: list[BankRow], seen: list[BankRow]) -> list[BankRow]:
@@ -147,10 +200,7 @@ def stitch(session: list[BankRow], seen: list[BankRow]) -> list[BankRow]:
     renvoie la liste complète vue depuis l'ouverture, de la plus récente à la plus ancienne."""
     if not session:
         return list(seen)
-    s = align([r.key for r in session], [r.key for r in seen])
-    if s is None:
+    plan = plan_merge([r.key for r in session], seen)
+    if plan is None:
         return list(seen)          # saut dans la liste : on recommence à partir de cet écran
-    out = list(seen[:-s]) + list(session) if s < 0 else list(session)
-    if len(seen) > len(session) - s:          # lignes plus anciennes que la fin de la session
-        out += seen[len(session) - s:]
-    return out
+    return apply_plan(session, plan)

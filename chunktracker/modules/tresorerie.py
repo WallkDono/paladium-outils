@@ -10,7 +10,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from .. import ocr, theme, winutil
 from ..inventory import fmt_price, parse_price
 from ..treasury import Treasury, shift_week, week_label, week_of
-from ..treasuryreader import new_rows, parse_bank_text, preprocess_bank, same_row, stitch
+from ..treasuryreader import parse_bank_text, plan_merge, preprocess_bank, same_row, stitch
 from .chunk_tracker import RegionSelector
 from .inventory_value import _style_tree
 
@@ -401,8 +401,8 @@ class TreasuryWindow(tk.Toplevel):
 
     def _import(self, rows) -> str:
         self.t.refresh()   # récupère d'abord ce que les coéquipiers ont déjà importé
-        res = new_rows(self.t.bank_known, rows)
-        if res is None:
+        plan = plan_merge(self.t.bank_known, rows)
+        if plan is None:
             if not getattr(self, "_logged_mismatch", False):
                 from .. import journal
                 fmt = lambda k: f"{k[0]} {k[1]} {k[2]:+.2f}"  # noqa: E731
@@ -414,8 +414,7 @@ class TreasuryWindow(tk.Toplevel):
                     "encore à l'historique déjà importé. Fais défiler doucement vers le bas jusqu'aux lignes déjà "
                     "importées (elles seront alors toutes ajoutées), ou clique sur « Repartir à zéro ».")
         self._logged_mismatch = False
-        top, older = res
-        n = self.t.import_bank(top, older)
+        n = self.t.import_bank(plan)
         if n:
             self.refresh()
             self._last_added = f"{n} ligne(s) ajoutée(s) à {dt.datetime.now():%H:%M}"
