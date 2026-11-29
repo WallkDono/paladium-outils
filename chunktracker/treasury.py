@@ -141,7 +141,7 @@ class Treasury:
         self.mine["moves"][mid] = {"kind": kind, "amount": round(float(amount), 2),
                                    "day": (day or dt.date.today()).isoformat(), "member": member,
                                    "note": note.strip(), "by": self.player, "at": time.time()}
-        if kind == "entree" and self.member_key(member) is None:
+        if member and self.member_key(member) is None:
             self._set_member(member, week_of(day or dt.date.today()))
         self.save()
         return mid
@@ -193,8 +193,14 @@ class Treasury:
             self.mine["moves"][mid] = {"kind": kind, "amount": round(abs(r.amount), 2), "day": r.day,
                                        "member": name, "note": "banque de faction", "by": self.player,
                                        "at": now, "bank_seq": seq}
-            if kind == "entree" and self.member_key(name) is None:
-                self._set_member(name, week_of(dt.date.fromisoformat(r.day)))
+            # toute personne vue dans la banque devient membre (dépôt ou retrait), arrivée = sa plus
+            # ancienne ligne connue
+            wk = week_of(dt.date.fromisoformat(r.day))
+            key = self.member_key(name)
+            if key is None:
+                self._set_member(name, wk)
+            elif (self.members.get(key, {}).get("since") or wk) > wk and key in self.mine["members"]:
+                self._set_member(key, wk)
         if rows:
             self.save()
         return len(rows)

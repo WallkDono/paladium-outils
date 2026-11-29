@@ -59,3 +59,12 @@ def test_import_dedup_between_players():
         # une ligne supprimée n'est pas réimportée
         a.delete(next(m.id for m in a.moves if m.amount == 1000))
         assert new_rows(a.bank_known, screen2) == ([], [])
+
+
+def test_bank_people_become_members():
+    with tempfile.TemporaryDirectory() as d:
+        t = Treasury(Path(d), "Mathis")
+        t.import_bank([R("Retireur", -500), R("Donneur", 200, "2026-11-20")], [])
+        assert set(t.members) == {"Retireur", "Donneur"}
+        assert t.members["Donneur"]["since"] == "2026-11-16"
+        assert {r.name for r in t.table("2026-11-23")} == {"Retireur", "Donneur"}
