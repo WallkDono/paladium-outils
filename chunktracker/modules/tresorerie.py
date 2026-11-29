@@ -50,8 +50,8 @@ class TreasuryWindow(tk.Toplevel):
         super().__init__(app.root)
         self.app = app
         theme.style_window(self, "Trésorerie de faction", main=True)
-        self.geometry("740x720")
-        self.minsize(620, 520)
+        self.geometry("940x880")
+        self.minsize(760, 640)
         self.protocol("WM_DELETE_WINDOW", self.close)
         _style_tree()
         self.week = week_of(dt.date.today())
@@ -119,18 +119,41 @@ class TreasuryWindow(tk.Toplevel):
         self.l_reader.grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
         self._reader_info()
 
-        self.tree = ttk.Treeview(self, columns=("membre", "depose", "retire", "semaine", "reste"), show="headings",
-                                 height=12)
-        for col, txt, w, anchor in (("membre", "Membre", 160, "w"), ("depose", "Total déposé", 120, "e"),
-                                    ("retire", "Retiré cette semaine", 140, "e"),
-                                    ("semaine", "Donné cette semaine", 150, "e"),
-                                    ("reste", "Reste à donner", 130, "e")):
-            self.tree.heading(col, text=txt)
-            self.tree.column(col, width=w, anchor=anchor)
-        self.tree.tag_configure("doit", foreground=theme.BAD)
-        self.tree.tag_configure("ok", foreground=theme.GOOD)
-        self.tree.pack(fill="both", expand=True, padx=12, pady=6)
+        body = tk.Frame(self, bg=theme.BG)
+        body.pack(fill="both", expand=True, padx=12, pady=(4, 0))
+        body.columnconfigure(0, weight=3)
+        body.columnconfigure(1, weight=2)
+        body.rowconfigure(1, weight=1)
+        body.rowconfigure(3, weight=1)
+
+        def section(row, col, title, cols, height, colspan=1):
+            theme.label(body, title, font=theme.FONT_B).grid(row=row, column=col, columnspan=colspan, sticky="w",
+                                                             pady=(6, 2), padx=(0 if col == 0 else 8, 0))
+            tree = ttk.Treeview(body, columns=[c[0] for c in cols], show="headings", height=height)
+            for cid, txt, w, anchor in cols:
+                tree.heading(cid, text=txt)
+                tree.column(cid, width=w, anchor=anchor, stretch=True)
+            tree.tag_configure("doit", foreground=theme.BAD)
+            tree.tag_configure("ok", foreground=theme.GOOD)
+            tree.tag_configure("entree", foreground=theme.GOOD)
+            tree.tag_configure("sortie", foreground=theme.BAD)
+            tree.grid(row=row + 1, column=col, columnspan=colspan, sticky="nsew", padx=(0 if col == 0 else 8, 0))
+            return tree
+
+        # 1) la semaine affichée, par membre
+        self.tree = section(0, 0, "Cette semaine, par membre", (
+            ("membre", "Membre", 110, "w"), ("semaine", "Donné", 110, "e"),
+            ("retire", "Retiré", 110, "e"), ("reste", "Reste à donner", 115, "e")), 7)
         self.tree.bind("<Double-1>", self._add_for_member)
+        # 2) récap total, depuis le début
+        self.recap = section(0, 1, "Récap total (depuis le début)", (
+            ("membre", "Membre", 100, "w"), ("depose", "Déposé", 100, "e"),
+            ("retire", "Retiré", 100, "e"), ("net", "Net", 95, "e")), 7)
+        # 3) les mouvements de la semaine, ligne par ligne
+        self.lines = section(2, 0, "Ajouts et retraits de la semaine, ligne par ligne", (
+            ("date", "Date", 90, "w"), ("membre", "Membre", 150, "w"), ("ajout", "Ajout", 120, "e"),
+            ("retrait", "Retrait", 120, "e"), ("note", "Note", 220, "w"), ("par", "Saisi par", 100, "w")), 8,
+            colspan=2)
 
         act = tk.Frame(self, bg=theme.BG)
         act.pack(fill="x", padx=12, pady=4)
@@ -147,7 +170,7 @@ class TreasuryWindow(tk.Toplevel):
             act.columnconfigure(i, weight=1)
         theme.label(self, "Double-clic sur un membre pour ajouter un don. « Reste à donner » = montants dus depuis "
                           "son arrivée jusqu'à la semaine affichée, moins ce qu'il a déposé et plus ce qu'il a retiré.",
-                    muted=True, font=theme.FONT_S, wraplength=680, justify="left").pack(anchor="w", padx=12,
+                    muted=True, font=theme.FONT_S, wraplength=900, justify="left").pack(anchor="w", padx=12,
                                                                                        pady=(2, 10))
 
     def refresh(self):
@@ -159,11 +182,24 @@ class TreasuryWindow(tk.Toplevel):
                                     f"{len(self.t.moves)} mouvement(s) enregistrés")
         self.l_week.configure(text=week_label(self.week))
         self.l_due.configure(text=f"Montant dû par membre cette semaine : {money(self.t.due_for(self.week))}")
-        self.tree.delete(*self.tree.get_children())
-        for r in self.t.table(self.week):
-            self.tree.insert("", "end", iid=r.name, values=(r.name, money(r.deposited), ("− " + money(r.week_out)) if r.week_out else "–",
-                                                        money(r.week_in), money(r.remaining)),
-                             tags=("doit" if r.remaining > 0 else "ok",))
+        rows = self.t.table(self.week)
+        for tree in (self.tree, self.recap, self.lines):
+            tree.delete(*tree.get_children())
+        for r in rows:
+            self.tree.insert("", "end", iid=r.name, tags=("doit" if r.remaining > 0 else "ok",),
+                             values=(r.name, money(r.week_in) if r.week_in else "–",
+                                     ("− " + money(r.week_out)) if r.week_out else "–", money(r.remaining)))
+        for r in sorted(rows, key=lambda r: (-r.deposited, r.name.lower())):
+            self.recap.insert("", "end", values=(r.name, money(r.deposited),
+                                                 ("− " + money(r.withdrawn)) if r.withdrawn else "–", money(r.total)))
+        week_moves = [m for m in self.t.moves if m.week == self.week]
+        for m in sorted(week_moves, key=lambda m: (m.day, m.at), reverse=True):
+            d = dt.date.fromisoformat(m.day).strftime("%d/%m/%Y")
+            self.lines.insert("", "end", tags=(m.kind,), values=(
+                d, m.member or "–", money(m.amount) if m.kind == "entree" else "",
+                ("− " + money(m.amount)) if m.kind == "sortie" else "", m.note, m.by))
+        if not week_moves:
+            self.lines.insert("", "end", values=("", "Aucun mouvement cette semaine", "", "", "", ""))
         for w in self.winfo_children():
             if isinstance(w, tk.Toplevel) and hasattr(w, "refresh"):
                 w.refresh()
