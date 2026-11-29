@@ -1,4 +1,6 @@
-# Fabrique le .exe Windows et publie une nouvelle version quand on pousse un tag « v1.2.3 ».
+# Fabrique le .exe Windows et publie une nouvelle version :
+#   - en poussant un tag « v1.2.3 », ou
+#   - depuis l'onglet Actions > « Publier une version » > Run workflow, en tapant le numéro de version.
 # Les apps déjà installées la détectent au lancement et se mettent à jour toutes seules.
 name: Publier une version
 
@@ -6,6 +8,10 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Numéro de la nouvelle version (ex. 1.0.1)"
+        required: true
 
 permissions:
   contents: write
@@ -34,7 +40,7 @@ jobs:
         shell: pwsh
         run: |
           $v = "${{ github.ref_name }}".TrimStart("v")
-          if ("${{ github.ref_type }}" -ne "tag") { $v = "0.0.0-dev" }
+          if ("${{ github.ref_type }}" -ne "tag") { $v = "${{ inputs.version }}".TrimStart("v") }
           @"
           VERSION = "$v"
           UPDATE_REPO = "${{ github.repository }}"
@@ -63,8 +69,10 @@ jobs:
           Compress-Archive -Path "dist\PaladiumOutils" -DestinationPath "PaladiumOutils-windows.zip"
 
       - name: Publication
-        if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', inputs.version) }}
+          name: Paladium Outils ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', inputs.version) }}
+          target_commitish: ${{ github.sha }}
           files: PaladiumOutils-windows.zip
           generate_release_notes: true
