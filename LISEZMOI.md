@@ -39,7 +39,7 @@ Chaque joueur n'écrit que **ses propres données** et l'app fusionne celles de 
 
 L'app ne fait rien tant que **la fenêtre de Paladium n'est pas au premier plan** : pas de capture d'écran, mini-carte cachée, et les raccourcis (F6, F7, Ctrl+F6…) gardent leur fonction normale dans les autres applis (Discord, navigateur…). Dès que tu reviens dans le jeu, tout se réactive.
 
-La fenêtre du jeu est reconnue par le mot **« Paladium »** dans son titre. Si la mini-carte ne s'affiche jamais en jeu, ouvre **Traqueur de chunks → Réglages → « Détecter (3 s) »** et clique dans le jeu pendant le compte à rebours : l'app note le vrai titre de la fenêtre. Tu peux aussi décocher l'option pour que l'app marche partout.
+La fenêtre du jeu est reconnue par son titre, qui commence par **« Paladium - »** suivi de ton pseudo. Le **Paladium Games Launcher** n'est jamais pris pour le jeu. Si la mini-carte ne s'affiche jamais en jeu, ouvre **Traqueur de chunks → Réglages → « Détecter (3 s) »** et clique dans le jeu pendant le compte à rebours : l'app note le vrai titre de la fenêtre. Tu peux aussi décocher l'option pour que l'app marche partout.
 
 ## Comment ça marche (et pourquoi c'est « propre »)
 

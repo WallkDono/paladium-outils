@@ -30,14 +30,14 @@ def set_dpi_aware() -> None:
 
 # ---------------------------------------------------------------- uniquement sur Paladium
 
-GAME = {"enabled": True, "title": "Paladium"}
+GAME = {"enabled": True, "title": "Paladium - "}
 _cache = {"t": 0.0, "v": True}
 _lock = threading.Lock()
 
 
 def configure_game(enabled: bool, title: str) -> None:
     GAME["enabled"] = bool(enabled)
-    GAME["title"] = (title or "").strip() or "Paladium"
+    GAME["title"] = title if (title or "").strip() else "Paladium - "
     _cache["t"] = 0.0
 
 
@@ -58,7 +58,12 @@ def foreground_window() -> tuple[str, int]:
 
 def title_matches(title: str, pid: int, keyword: str, own_pid: int) -> bool:
     """Vrai si la fenêtre est celle du jeu (et pas une fenêtre de cette app, « Paladium Outils »)."""
-    return bool(title) and pid != own_pid and keyword.lower() in title.lower()
+    t, k = title.strip().lower(), keyword.strip().lower()
+    if not t or pid == own_pid:
+        return False
+    if "launcher" in t or "luncher" in t:   # « Paladium Games Launcher » n'est pas le jeu
+        return False
+    return t.startswith(k) if k.endswith("-") else k in t
 
 
 def game_active() -> bool:

@@ -452,8 +452,8 @@ class SettingsWindow(tk.Toplevel):
                                                 "les 3 secondes.", parent=self)
                 return
             self.vars["game_title"].set(title)
-            messagebox.showinfo("Détecter", f"Fenêtre du jeu : « {title} ».\nTu peux raccourcir ce texte (par ex. "
-                                            "« Paladium ») s'il contient une version ou ton pseudo.", parent=self)
+            messagebox.showinfo("Détecter", f"Fenêtre du jeu : « {title} ».\nTu peux le raccourcir (par ex. "
+                                            "« Paladium - ») pour qu'il marche avec tous les pseudos.", parent=self)
             self.lift()
 
         self.after(3000, grab)

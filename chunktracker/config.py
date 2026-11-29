@@ -33,7 +33,7 @@ DEFAULTS = {
         "team": "",                 # code d'équipe, le même pour tous les joueurs
     },
     "game_only": True,              # l'app ne capture / n'affiche / ne réagit que si Paladium est au premier plan
-    "game_title": "Paladium",       # mot cherché dans le titre de la fenêtre du jeu
+    "game_title": "Paladium - ",    # début du titre de la fenêtre du jeu (« Paladium - <pseudo> »), pas le launcher
     "server": "Paladium",
     "world": "Faction",
     # zone de l'écran où lire les coordonnées : None = moitié gauche/haut de l'écran principal

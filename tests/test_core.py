@@ -123,6 +123,10 @@ def test_legacy_v1_file_is_reused():
 
 def test_game_window_match():
     from chunktracker.winutil import title_matches, game_active, configure_game
+    assert title_matches("Paladium - WallkDono", 10, "Paladium - ", 99)
+    assert not title_matches("Paladium Games Launcher", 10, "Paladium - ", 99)
+    assert not title_matches("Paladium Games Launcher", 10, "Paladium", 99)
+    assert not title_matches("Wiki Paladium - Google Chrome", 10, "Paladium - ", 99)
     assert title_matches("Paladium - 1.7.10", 10, "Paladium", 99)
     assert title_matches("PALADIUM", 10, "paladium", 99)
     assert not title_matches("Paladium Outils 1.1.0", 99, "Paladium", 99)   # notre propre fenêtre

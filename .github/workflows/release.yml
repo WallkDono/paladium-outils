@@ -54,7 +54,13 @@ jobs:
       - name: Tesseract OCR (inclus dans l'app)
         shell: pwsh
         run: |
-          choco install tesseract -y --no-progress
+          for ($i = 1; $i -le 5; $i++) {
+            choco install tesseract -y --no-progress
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($i -eq 5) { exit 1 }
+            Write-Host "Chocolatey indisponible, nouvel essai dans 30 s ($i/5)"
+            Start-Sleep -Seconds 30
+          }
           $tess = "C:\Program Files\Tesseract-OCR"
           Invoke-WebRequest "https://github.com/tesseract-ocr/tessdata_fast/raw/main/fra.traineddata" -OutFile "$tess\tessdata\fra.traineddata"
 
