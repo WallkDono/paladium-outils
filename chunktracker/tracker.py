@@ -75,7 +75,8 @@ class TrackerThread(threading.Thread):
             while not self._stop.is_set():
                 s = self.get_settings()
                 t0 = time.time()
-                if not self.paused.is_set():
+                from .winutil import game_active
+                if not self.paused.is_set() and game_active():
                     try:
                         img = grabber.grab(s["region"])
                         text, _, pos = ocr.read_image(self.engine, img, s.get("text_filter", "auto"))

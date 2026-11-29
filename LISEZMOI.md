@@ -4,6 +4,7 @@ Petite application Windows. Au lancement, un **menu principal** liste les outils
 
 - **Traqueur de chunks** : enregistre les chunks où tu es passé pendant que tu cherches des bases à piller, avec une **mini-carte par-dessus le jeu** pour ne pas refouiller les mêmes zones.
 - **Valeur d'inventaire** : calcule ce que vaut un coffre ou ton inventaire aux **prix de l'admin shop**.
+- **Trésorerie de faction** : entrées et sorties d'argent, ce que chaque membre a donné (total et par semaine) et ce qu'il lui reste à donner.
 
 D'autres modules pourront être ajoutés ensuite.
 
@@ -34,6 +35,12 @@ Chaque joueur n'écrit que **ses propres données** et l'app fusionne celles de 
 - Marques et prix : c'est la modification **la plus récente** qui gagne, quel que soit le joueur.
 - « Vider ce profil » n'efface que **tes** données.
 
+## Uniquement sur Paladium
+
+L'app ne fait rien tant que **la fenêtre de Paladium n'est pas au premier plan** : pas de capture d'écran, mini-carte cachée, et les raccourcis (F6, F7, Ctrl+F6…) gardent leur fonction normale dans les autres applis (Discord, navigateur…). Dès que tu reviens dans le jeu, tout se réactive.
+
+La fenêtre du jeu est reconnue par le mot **« Paladium »** dans son titre. Si la mini-carte ne s'affiche jamais en jeu, ouvre **Traqueur de chunks → Réglages → « Détecter (3 s) »** et clique dans le jeu pendant le compte à rebours : l'app note le vrai titre de la fenêtre. Tu peux aussi décocher l'option pour que l'app marche partout.
+
 ## Comment ça marche (et pourquoi c'est « propre »)
 
 - L'app fait des **captures d'écran** d'une petite zone (là où s'affichent tes coordonnées, F3) et lit le texte avec un OCR.
@@ -46,7 +53,7 @@ Chaque joueur n'écrit que **ses propres données** et l'app fusionne celles de 
 
 Une fois l'app publiée sur GitHub, chaque lancement vérifie s'il existe une nouvelle version. Si oui, elle propose de l'installer : téléchargement, remplacement des fichiers et redémarrage automatiques. **Tes données (`donnees\`) et tes réglages (`config.json`) ne sont jamais touchés.**
 
-Pour publier une nouvelle version (le développeur) : pousser un tag `v1.2.3` sur le dépôt GitHub. GitHub fabrique le .exe Windows (Tesseract inclus) et le publie dans « Releases » ; toutes les apps installées le récupèrent.
+Pour publier une nouvelle version (le développeur) : lancer l'action **Release** du dépôt GitHub avec le numéro de version (ou pousser un tag `v1.2.3`). GitHub fabrique le .exe Windows (Tesseract inclus) et le publie dans « Releases » ; toutes les apps installées le récupèrent.
 
 ## Installation (une seule fois)
 
@@ -137,6 +144,17 @@ Pour les quantités, c'est pareil : un nombre marqué **~** a été lu par l'OCR
 Tu peux aussi tout faire à la main : choisis un item, tape une quantité, **Ajouter**. Double-clic sur une ligne du calcul pour changer la quantité.
 
 > Si tu changes l'échelle de l'interface Minecraft ou la résolution, refais « Choisir les cases… ». Les icônes apprises restent valables.
+
+## Trésorerie de faction
+
+Partagée avec toute l'équipe comme le reste (synchro en ligne ou dossier partagé).
+
+- **+ Entrée d'argent** : qui a donné, combien, quand. Un nouveau donneur est ajouté automatiquement à la liste des membres. Double-clic sur un membre du tableau = ajouter un don pour lui.
+- **− Sortie d'argent** : montant et motif (achat, paiement…). Les sorties baissent le **solde de la faction**, pas le total donné par les membres.
+- **Montant dû par semaine** : bouton **« Modifier »** à côté de la semaine affichée. Ce montant vaut pour **chaque membre**. L'app propose de le recopier sur les semaines suivantes.
+- Le tableau : **Membre | Total donné | Donné cette semaine | Reste à donner**. Les semaines vont du lundi au dimanche ; ◀ ▶ pour changer de semaine.
+- **Reste à donner** = tous les montants dus depuis la semaine d'arrivée du membre jusqu'à la semaine affichée, moins tout ce qu'il a donné jusque-là (un don en avance compte pour les semaines suivantes). Change la date d'arrivée dans **« Membres… »**.
+- **Historique** (avec suppression d'une ligne erronée), **Détail par semaine** (8 dernières semaines) et **Exporter (CSV)** pour Excel.
 
 ## Ajouter un module plus tard
 

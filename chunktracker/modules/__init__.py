@@ -5,10 +5,11 @@ Pour ajouter une fonctionnalité plus tard :
   2. l'ajouter à la liste MODULES ci-dessous.
 Chaque module expose : ID, NAME, DESCRIPTION, ICON, READY (bool) et open(app) -> fenêtre.
 """
-from . import chunk_tracker, inventory_value, _a_venir
+from . import chunk_tracker, inventory_value, tresorerie, _a_venir
 
 MODULES = [
     chunk_tracker,
     inventory_value,
+    tresorerie,
     _a_venir,
 ]

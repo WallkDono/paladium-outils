@@ -17,6 +17,7 @@ class App:
     def __init__(self):
         winutil.set_dpi_aware()
         self.config = Config()
+        winutil.configure_game(self.config["game_only"], self.config["game_title"])
         self.root = tk.Tk()
         theme.style_window(self.root, f"{APP_NAME} {VERSION}")
         self.root.minsize(460, 360)

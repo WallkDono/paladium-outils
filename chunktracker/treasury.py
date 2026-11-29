@@ -1,0 +1,224 @@
+"""Trésorerie de faction : entrées (dons des membres), sorties, cotisation due par semaine.
+
+Données partagées comme le reste (un fichier par joueur, fusionnés) :
+    <dossier>/faction/tresorerie/<pseudo>.json
+Chaque mouvement a un identifiant unique ; une suppression est gardée comme « supprimé »
+pour qu'elle se propage aussi chez les autres. Pour les cotisations et les membres,
+la modification la plus récente gagne.
+
+Semaines : du lundi au dimanche (semaine ISO), identifiées par la date du lundi « AAAA-MM-JJ ».
+"""
+from __future__ import annotations
+
+import datetime as dt
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+from .inventory import TeamFolder
+
+
+def week_of(day: dt.date) -> str:
+    return (day - dt.timedelta(days=day.weekday())).isoformat()
+
+
+def week_label(week: str) -> str:
+    d = dt.date.fromisoformat(week)
+    end = d + dt.timedelta(days=6)
+    return f"Semaine du {d.strftime('%d/%m')} au {end.strftime('%d/%m/%Y')}"
+
+
+def shift_week(week: str, n: int) -> str:
+    return (dt.date.fromisoformat(week) + dt.timedelta(weeks=n)).isoformat()
+
+
+def weeks_between(first: str, last: str) -> list[str]:
+    out, w = [], first
+    while w <= last:
+        out.append(w)
+        w = shift_week(w, 1)
+    return out
+
+
+def norm_member(name: str) -> str:
+    return " ".join((name or "").split())
+
+
+@dataclass
+class Move:
+    id: str
+    kind: str          # "entree" | "sortie"
+    amount: float      # toujours positif
+    day: str           # AAAA-MM-JJ
+    member: str        # donneur (entrée) ou personne qui a retiré (sortie, optionnel)
+    note: str
+    by: str            # joueur qui l'a saisi
+    at: float
+
+    @property
+    def week(self) -> str:
+        return week_of(dt.date.fromisoformat(self.day))
+
+
+@dataclass
+class MemberRow:
+    name: str
+    total: float        # total donné depuis le début
+    week: float         # donné pendant la semaine affichée
+    due: float          # total dû jusqu'à la semaine affichée (incluse)
+    given_until: float  # total donné jusqu'à la semaine affichée (incluse)
+
+    @property
+    def remaining(self) -> float:
+        return max(0.0, round(self.due - self.given_until, 2))
+
+
+class Treasury:
+    def __init__(self, folder: Path, player: str = "moi"):
+        self.team = TeamFolder(folder, player)
+        self.player = self.team.player
+        own = self.team.own({})
+        self.mine: dict = {"moves": own.get("moves", {}), "dues": own.get("dues", {}),
+                           "members": own.get("members", {})}
+        self.team.changed()
+        self._merge()
+
+    # ---------- fusion ----------
+    def _merge(self):
+        sources = [self.mine] + list(self.team.others().values())
+        moves: dict[str, dict] = {}
+        dues: dict[str, dict] = {}
+        members: dict[str, dict] = {}
+        for d in sources:
+            for mid, m in (d.get("moves") or {}).items():
+                if mid not in moves or m.get("at", 0) > moves[mid].get("at", 0):
+                    moves[mid] = m
+            for w, e in (d.get("dues") or {}).items():
+                if w not in dues or e.get("at", 0) > dues[w].get("at", 0):
+                    dues[w] = e
+            for n, e in (d.get("members") or {}).items():
+                if n not in members or e.get("at", 0) > members[n].get("at", 0):
+                    members[n] = e
+        self.moves = sorted(
+            (Move(id=k, kind=m["kind"], amount=float(m["amount"]), day=m["day"], member=m.get("member", ""),
+                  note=m.get("note", ""), by=m.get("by", ""), at=m.get("at", 0))
+             for k, m in moves.items() if not m.get("del")),
+            key=lambda m: (m.day, m.at))
+        self.dues = {w: float(e["amount"]) for w, e in dues.items() if e.get("amount") is not None}
+        self.members = {n: e for n, e in members.items() if not e.get("del")}
+
+    def refresh(self) -> bool:
+        if self.team.changed():
+            self._merge()
+            return True
+        return False
+
+    def save(self):
+        self.team.write({"player": self.player, **self.mine})
+        self._merge()
+
+    # ---------- saisie ----------
+    def add(self, kind: str, amount: float, member: str = "", note: str = "",
+            day: Optional[dt.date] = None) -> str:
+        if kind not in ("entree", "sortie"):
+            raise ValueError(kind)
+        if amount <= 0:
+            raise ValueError("Le montant doit être positif")
+        member = norm_member(member)
+        if kind == "entree" and not member:
+            raise ValueError("Indique qui a donné l'argent")
+        mid = uuid.uuid4().hex[:12]
+        self.mine["moves"][mid] = {"kind": kind, "amount": round(float(amount), 2),
+                                   "day": (day or dt.date.today()).isoformat(), "member": member,
+                                   "note": note.strip(), "by": self.player, "at": time.time()}
+        if kind == "entree" and self.member_key(member) is None:
+            self._set_member(member, week_of(day or dt.date.today()))
+        self.save()
+        return mid
+
+    def delete(self, move_id: str):
+        cur = next((m for m in self.moves if m.id == move_id), None)
+        if cur is None:
+            return
+        self.mine["moves"][move_id] = {"kind": cur.kind, "amount": cur.amount, "day": cur.day,
+                                       "member": cur.member, "note": cur.note, "by": cur.by,
+                                       "at": time.time(), "del": True}
+        self.save()
+
+    def set_due(self, week: str, amount: Optional[float]):
+        """Montant que chaque membre doit donner pour cette semaine (None = rien de dû)."""
+        self.mine["dues"][week] = {"amount": None if amount is None else round(float(amount), 2),
+                                   "at": time.time(), "by": self.player}
+        self.save()
+
+    def _set_member(self, name: str, since_week: str, delete: bool = False):
+        self.mine["members"][norm_member(name)] = {"since": since_week, "at": time.time(), "by": self.player,
+                                                   "del": delete}
+
+    def set_member(self, name: str, since_week: str):
+        self._set_member(name, since_week)
+        self.save()
+
+    def remove_member(self, name: str):
+        self._set_member(name, self.members.get(name, {}).get("since", week_of(dt.date.today())), delete=True)
+        self.save()
+
+    def member_key(self, name: str) -> Optional[str]:
+        low = norm_member(name).lower()
+        return next((n for n in self.members if n.lower() == low), None)
+
+    # ---------- calculs ----------
+    def balance(self) -> float:
+        return round(sum(m.amount if m.kind == "entree" else -m.amount for m in self.moves), 2)
+
+    def due_for(self, week: str) -> float:
+        return self.dues.get(week, 0.0)
+
+    def table(self, week: str) -> list[MemberRow]:
+        """Une ligne par membre (membres déclarés + toute personne ayant donné)."""
+        names = {n: e.get("since") for n, e in self.members.items()}
+        for m in self.moves:
+            if m.kind == "entree" and self.member_key(m.member) is None and m.member not in names:
+                names[m.member] = m.week
+        rows = []
+        for name, since in names.items():
+            low = name.lower()
+            gifts = [m for m in self.moves if m.kind == "entree" and m.member.lower() == low]
+            since = since or (gifts[0].week if gifts else week)
+            due = sum(self.dues.get(w, 0.0) for w in weeks_between(since, week)) if since <= week else 0.0
+            rows.append(MemberRow(
+                name=name,
+                total=round(sum(m.amount for m in gifts), 2),
+                week=round(sum(m.amount for m in gifts if m.week == week), 2),
+                due=round(due, 2),
+                given_until=round(sum(m.amount for m in gifts if m.week <= week), 2)))
+        rows.sort(key=lambda r: (-r.remaining, r.name.lower()))
+        return rows
+
+    def weekly_matrix(self) -> tuple[list[str], dict[str, dict[str, float]]]:
+        """(semaines, {membre: {semaine: montant}}) pour le détail par semaine."""
+        weeks = sorted({m.week for m in self.moves if m.kind == "entree"} | set(self.dues))
+        mat: dict[str, dict[str, float]] = {}
+        for m in self.moves:
+            if m.kind == "entree":
+                key = self.member_key(m.member) or m.member
+                row = mat.setdefault(key, {})
+                row[m.week] = round(row.get(m.week, 0.0) + m.amount, 2)
+        for n in self.members:
+            mat.setdefault(n, {})
+        return weeks, mat
+
+    def export_csv(self, out: Path, week: str):
+        from .inventory import fmt_price
+        lines = [f"Trésorerie — {week_label(week)};;;", f"Solde de la faction;{fmt_price(self.balance())};;",
+                 f"Montant dû cette semaine;{fmt_price(self.due_for(week))};;", "",
+                 "Membre;Total donné;Donné cette semaine;Reste à donner"]
+        for r in self.table(week):
+            lines.append(f"{r.name};{fmt_price(r.total)};{fmt_price(r.week)};{fmt_price(r.remaining)}")
+        lines += ["", "Date;Type;Membre;Montant;Note;Saisi par"]
+        for m in self.moves:
+            lines.append(f"{m.day};{'Entrée' if m.kind == 'entree' else 'Sortie'};{m.member};"
+                         f"{'' if m.kind == 'entree' else '-'}{fmt_price(m.amount)};{m.note.replace(';', ',')};{m.by}")
+        Path(out).write_text("\n".join(lines), encoding="utf-8-sig")

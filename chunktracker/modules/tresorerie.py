@@ -1,0 +1,375 @@
+"""Module « Trésorerie de faction » : entrées / sorties d'argent, dons par membre, reste à donner."""
+from __future__ import annotations
+
+import datetime as dt
+import tkinter as tk
+from tkinter import filedialog, messagebox, simpledialog, ttk
+
+from .. import theme
+from ..inventory import fmt_price, parse_price
+from ..treasury import Treasury, shift_week, week_label, week_of
+from .inventory_value import _style_tree
+
+ID = "tresorerie"
+NAME = "Trésorerie de faction"
+DESCRIPTION = "Entrées et sorties d'argent, dons de chaque membre par semaine et reste à donner."
+ICON = "€"
+READY = True
+
+
+def open(app):  # noqa: A001
+    return TreasuryWindow(app)
+
+
+def money(v: float) -> str:
+    return f"{fmt_price(v)} $"
+
+
+def parse_day(text: str) -> dt.date | None:
+    t = (text or "").strip()
+    for fmt in ("%d/%m/%Y", "%d/%m/%y", "%d/%m", "%Y-%m-%d"):
+        try:
+            d = dt.datetime.strptime(t, fmt).date()
+            if fmt == "%d/%m":
+                d = d.replace(year=dt.date.today().year)
+            return d
+        except ValueError:
+            pass
+    return None
+
+
+class TreasuryWindow(tk.Toplevel):
+    def __init__(self, app):
+        super().__init__(app.root)
+        self.app = app
+        theme.style_window(self, "Trésorerie de faction")
+        self.geometry("720x620")
+        self.minsize(620, 520)
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        _style_tree()
+        self.week = week_of(dt.date.today())
+        self._open_data()
+        self._build()
+        self.refresh()
+        self.after(10_000, self._auto_refresh)
+
+    # ------------------------------------------------------------ données
+    def _open_data(self):
+        cfg = self.app.config
+        self.t = Treasury(cfg.data_dir / "faction" / "tresorerie", cfg.player)
+
+    def reload_data(self):
+        self._open_data()
+        self.refresh()
+
+    def _auto_refresh(self):
+        if not self.winfo_exists():
+            return
+        try:
+            if self.t.refresh():
+                self.refresh()
+        except OSError:
+            pass
+        self.after(10_000, self._auto_refresh)
+
+    # ------------------------------------------------------------ interface
+    def _build(self):
+        top = theme.panel(self)
+        top.pack(fill="x", padx=12, pady=(12, 6))
+        self.l_balance = theme.label(top, "", font=theme.FONT_T, fg=theme.ACCENT, bg=theme.PANEL)
+        self.l_balance.grid(row=0, column=0, columnspan=4, sticky="w")
+        nav = tk.Frame(top, bg=theme.PANEL)
+        nav.grid(row=1, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        theme.button(nav, "◀", lambda: self.go(-1)).pack(side="left")
+        self.l_week = theme.label(nav, "", font=theme.FONT_B, bg=theme.PANEL, width=34)
+        self.l_week.pack(side="left", padx=6)
+        theme.button(nav, "▶", lambda: self.go(1)).pack(side="left")
+        theme.button(nav, "Cette semaine", self.this_week).pack(side="left", padx=8)
+        due = tk.Frame(top, bg=theme.PANEL)
+        due.grid(row=2, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        self.l_due = theme.label(due, "", bg=theme.PANEL)
+        self.l_due.pack(side="left")
+        theme.button(due, "Modifier", self.edit_due).pack(side="left", padx=8)
+
+        self.tree = ttk.Treeview(self, columns=("membre", "total", "semaine", "reste"), show="headings", height=12)
+        for col, txt, w, anchor in (("membre", "Membre", 200, "w"), ("total", "Total donné", 140, "e"),
+                                    ("semaine", "Donné cette semaine", 160, "e"),
+                                    ("reste", "Reste à donner", 140, "e")):
+            self.tree.heading(col, text=txt)
+            self.tree.column(col, width=w, anchor=anchor)
+        self.tree.tag_configure("doit", foreground=theme.BAD)
+        self.tree.tag_configure("ok", foreground=theme.GOOD)
+        self.tree.pack(fill="both", expand=True, padx=12, pady=6)
+        self.tree.bind("<Double-1>", self._add_for_member)
+
+        act = tk.Frame(self, bg=theme.BG)
+        act.pack(fill="x", padx=12, pady=4)
+        theme.button(act, "+ Entrée d'argent", lambda: MoveDialog(self, "entree"), primary=True
+                     ).grid(row=0, column=0, sticky="ew", padx=(0, 6), pady=3)
+        theme.button(act, "− Sortie d'argent", lambda: MoveDialog(self, "sortie")
+                     ).grid(row=0, column=1, sticky="ew", padx=6, pady=3)
+        theme.button(act, "Membres…", lambda: MembersWindow(self)).grid(row=0, column=2, sticky="ew", padx=6, pady=3)
+        theme.button(act, "Historique", lambda: HistoryWindow(self)).grid(row=1, column=0, sticky="ew", padx=(0, 6), pady=3)
+        theme.button(act, "Détail par semaine", lambda: MatrixWindow(self)
+                     ).grid(row=1, column=1, sticky="ew", padx=6, pady=3)
+        theme.button(act, "Exporter (CSV)", self.export).grid(row=1, column=2, sticky="ew", padx=6, pady=3)
+        for i in range(3):
+            act.columnconfigure(i, weight=1)
+        theme.label(self, "Double-clic sur un membre pour ajouter un don. « Reste à donner » = montants dus depuis "
+                          "son arrivée jusqu'à la semaine affichée, moins ce qu'il a donné.",
+                    muted=True, font=theme.FONT_S, wraplength=680, justify="left").pack(anchor="w", padx=12,
+                                                                                       pady=(2, 10))
+
+    def refresh(self):
+        if not self.winfo_exists():
+            return
+        self.l_balance.configure(text=f"Solde de la faction : {money(self.t.balance())}")
+        self.l_week.configure(text=week_label(self.week))
+        self.l_due.configure(text=f"Montant dû par membre cette semaine : {money(self.t.due_for(self.week))}")
+        self.tree.delete(*self.tree.get_children())
+        for r in self.t.table(self.week):
+            self.tree.insert("", "end", iid=r.name, values=(r.name, money(r.total), money(r.week), money(r.remaining)),
+                             tags=("doit" if r.remaining > 0 else "ok",))
+        for w in self.winfo_children():
+            if isinstance(w, tk.Toplevel) and hasattr(w, "refresh"):
+                w.refresh()
+
+    def go(self, n):
+        self.week = shift_week(self.week, n)
+        self.refresh()
+
+    def this_week(self):
+        self.week = week_of(dt.date.today())
+        self.refresh()
+
+    def edit_due(self):
+        cur = self.t.due_for(self.week)
+        txt = simpledialog.askstring("Montant dû", f"Montant que chaque membre doit donner pour la\n"
+                                                   f"{week_label(self.week).lower()} (vide = rien) :",
+                                     parent=self, initialvalue=fmt_price(cur).replace(" ", "") if cur else "")
+        if txt is None:
+            return
+        v = parse_price(txt)
+        if txt.strip() and v is None:
+            messagebox.showerror("Montant", "Montant invalide.", parent=self)
+            return
+        self.t.set_due(self.week, v)
+        if v is not None and messagebox.askyesno(
+                "Semaines suivantes", "Utiliser aussi ce montant pour les semaines suivantes qui n'en ont pas "
+                                      "encore (jusqu'à 8 semaines) ?", parent=self):
+            w = self.week
+            for _ in range(8):
+                w = shift_week(w, 1)
+                if w not in self.t.dues:
+                    self.t.set_due(w, v)
+        self.refresh()
+
+    def _add_for_member(self, e):
+        name = self.tree.identify_row(e.y)
+        if name:
+            MoveDialog(self, "entree", member=name)
+
+    def export(self):
+        path = filedialog.asksaveasfilename(parent=self, defaultextension=".csv",
+                                            initialfile=f"tresorerie_{self.week}.csv",
+                                            filetypes=[("CSV (Excel)", "*.csv")])
+        if path:
+            self.t.export_csv(path, self.week)
+
+    def members(self) -> list[str]:
+        return sorted({r.name for r in self.t.table(self.week)}, key=str.lower)
+
+    def shutdown(self):
+        pass
+
+    def close(self):
+        self.destroy()
+
+
+class MoveDialog(tk.Toplevel):
+    def __init__(self, owner: TreasuryWindow, kind: str, member: str = ""):
+        super().__init__(owner)
+        self.owner, self.kind = owner, kind
+        theme.style_window(self, "Entrée d'argent" if kind == "entree" else "Sortie d'argent")
+        self.transient(owner)
+        p = theme.panel(self)
+        p.pack(fill="both", expand=True, padx=12, pady=12)
+        self.v_member = tk.StringVar(value=member)
+        self.v_amount = tk.StringVar()
+        self.v_day = tk.StringVar(value=dt.date.today().strftime("%d/%m/%Y"))
+        self.v_note = tk.StringVar()
+        lbl_member = "Membre qui donne" if kind == "entree" else "Retiré par (optionnel)"
+        theme.label(p, lbl_member, bg=theme.PANEL).grid(row=0, column=0, sticky="w", pady=3)
+        cb = ttk.Combobox(p, textvariable=self.v_member, values=owner.members(), width=24)
+        cb.grid(row=0, column=1, sticky="w")
+        theme.label(p, "Montant ($)", bg=theme.PANEL).grid(row=1, column=0, sticky="w", pady=3)
+        e_amount = theme.entry(p, self.v_amount, 14)
+        e_amount.grid(row=1, column=1, sticky="w")
+        theme.label(p, "Date (jj/mm/aaaa)", bg=theme.PANEL).grid(row=2, column=0, sticky="w", pady=3)
+        theme.entry(p, self.v_day, 14).grid(row=2, column=1, sticky="w")
+        theme.label(p, "Motif / note" if kind == "sortie" else "Note (optionnel)", bg=theme.PANEL
+                    ).grid(row=3, column=0, sticky="w", pady=3)
+        theme.entry(p, self.v_note, 30).grid(row=3, column=1, sticky="w")
+        bar = tk.Frame(self, bg=theme.BG)
+        bar.pack(fill="x", padx=12, pady=(0, 12))
+        theme.button(bar, "Enregistrer", self.ok, primary=True).pack(side="right")
+        theme.button(bar, "Annuler", self.destroy).pack(side="right", padx=6)
+        self.bind("<Return>", lambda e: self.ok())
+        (e_amount if member else cb).focus_set()
+
+    def ok(self):
+        amount = parse_price(self.v_amount.get())
+        day = parse_day(self.v_day.get())
+        if not amount:
+            messagebox.showerror("Montant", "Indique un montant positif (ex. 1500 ou 1 500,50).", parent=self)
+            return
+        if day is None:
+            messagebox.showerror("Date", "Date invalide (format jj/mm/aaaa).", parent=self)
+            return
+        member = self.v_member.get().strip()
+        known = self.owner.t.member_key(member)
+        try:
+            self.owner.t.add(self.kind, amount, known or member, self.v_note.get(), day)
+        except ValueError as e:
+            messagebox.showerror("Saisie", str(e), parent=self)
+            return
+        self.owner.refresh()
+        self.destroy()
+
+
+class HistoryWindow(tk.Toplevel):
+    def __init__(self, owner: TreasuryWindow):
+        super().__init__(owner)
+        self.owner = owner
+        theme.style_window(self, "Historique des mouvements")
+        self.geometry("760x460")
+        self.tree = ttk.Treeview(self, columns=("date", "type", "membre", "montant", "note", "par"),
+                                 show="headings")
+        for col, txt, w, anchor in (("date", "Date", 90, "w"), ("type", "Type", 70, "w"),
+                                    ("membre", "Membre", 130, "w"), ("montant", "Montant", 110, "e"),
+                                    ("note", "Note", 220, "w"), ("par", "Saisi par", 100, "w")):
+            self.tree.heading(col, text=txt)
+            self.tree.column(col, width=w, anchor=anchor)
+        self.tree.tag_configure("entree", foreground=theme.GOOD)
+        self.tree.tag_configure("sortie", foreground=theme.BAD)
+        self.tree.pack(fill="both", expand=True, padx=10, pady=10)
+        bar = tk.Frame(self, bg=theme.BG)
+        bar.pack(fill="x", padx=10, pady=(0, 10))
+        theme.button(bar, "Supprimer la ligne", self.delete).pack(side="left")
+        self.refresh()
+
+    def refresh(self):
+        self.tree.delete(*self.tree.get_children())
+        for m in reversed(self.owner.t.moves):
+            d = dt.date.fromisoformat(m.day).strftime("%d/%m/%Y")
+            sign = "" if m.kind == "entree" else "− "
+            self.tree.insert("", "end", iid=m.id, tags=(m.kind,),
+                             values=(d, "Entrée" if m.kind == "entree" else "Sortie", m.member,
+                                     sign + money(m.amount), m.note, m.by))
+
+    def delete(self):
+        sel = self.tree.selection()
+        if sel and messagebox.askyesno("Supprimer", f"Supprimer {len(sel)} mouvement(s) ? "
+                                                    "(supprimé aussi pour toute l'équipe)", parent=self):
+            for mid in sel:
+                self.owner.t.delete(mid)
+            self.owner.refresh()
+
+
+class MatrixWindow(tk.Toplevel):
+    """Un tableau membre × semaine (8 dernières semaines jusqu'à la semaine affichée)."""
+
+    def __init__(self, owner: TreasuryWindow):
+        super().__init__(owner)
+        self.owner = owner
+        theme.style_window(self, "Dons par semaine")
+        self.geometry("900x420")
+        self.frame = tk.Frame(self, bg=theme.BG)
+        self.frame.pack(fill="both", expand=True, padx=10, pady=10)
+        self.refresh()
+
+    def refresh(self):
+        for w in self.frame.winfo_children():
+            w.destroy()
+        last = self.owner.week
+        weeks = [shift_week(last, -i) for i in range(7, -1, -1)]
+        _, mat = self.owner.t.weekly_matrix()
+        cols = ["membre"] + weeks + ["total"]
+        tree = ttk.Treeview(self.frame, columns=cols, show="headings")
+        tree.heading("membre", text="Membre")
+        tree.column("membre", width=140, anchor="w")
+        for w in weeks:
+            d = dt.date.fromisoformat(w)
+            tree.heading(w, text=f"{d.strftime('%d/%m')} (dû {fmt_price(self.owner.t.due_for(w))})")
+            tree.column(w, width=90, anchor="e")
+        tree.heading("total", text="Total (8 sem.)")
+        tree.column("total", width=100, anchor="e")
+        for name in sorted(mat, key=str.lower):
+            row = mat[name]
+            vals = [row.get(w, 0.0) for w in weeks]
+            tree.insert("", "end", values=[name] + [fmt_price(v) if v else "–" for v in vals] + [fmt_price(sum(vals))])
+        tree.pack(fill="both", expand=True)
+
+
+class MembersWindow(tk.Toplevel):
+    def __init__(self, owner: TreasuryWindow):
+        super().__init__(owner)
+        self.owner = owner
+        theme.style_window(self, "Membres de la faction")
+        self.geometry("460x420")
+        theme.label(self, "Un membre doit les cotisations à partir de sa semaine d'arrivée.",
+                    muted=True, font=theme.FONT_S).pack(anchor="w", padx=10, pady=(10, 4))
+        self.tree = ttk.Treeview(self, columns=("nom", "depuis"), show="headings")
+        self.tree.heading("nom", text="Membre")
+        self.tree.heading("depuis", text="Arrivé la semaine du")
+        self.tree.column("nom", width=200)
+        self.tree.column("depuis", width=180, anchor="center")
+        self.tree.pack(fill="both", expand=True, padx=10)
+        bar = tk.Frame(self, bg=theme.BG)
+        bar.pack(fill="x", padx=10, pady=10)
+        theme.button(bar, "Ajouter", self.add, primary=True).pack(side="left")
+        theme.button(bar, "Changer l'arrivée", self.change).pack(side="left", padx=6)
+        theme.button(bar, "Retirer", self.remove).pack(side="left")
+        self.refresh()
+
+    def refresh(self):
+        self.tree.delete(*self.tree.get_children())
+        for n, e in sorted(self.owner.t.members.items(), key=lambda x: x[0].lower()):
+            since = e.get("since") or ""
+            label = dt.date.fromisoformat(since).strftime("%d/%m/%Y") if since else "?"
+            self.tree.insert("", "end", iid=n, values=(n, label))
+
+    def _ask_week(self, initial: str) -> str | None:
+        txt = simpledialog.askstring("Arrivée", "Date d'arrivée dans la faction (jj/mm/aaaa) :", parent=self,
+                                     initialvalue=dt.date.fromisoformat(initial).strftime("%d/%m/%Y"))
+        if txt is None:
+            return None
+        d = parse_day(txt)
+        if d is None:
+            messagebox.showerror("Date", "Date invalide.", parent=self)
+            return None
+        return week_of(d)
+
+    def add(self):
+        name = simpledialog.askstring("Nouveau membre", "Pseudo du membre :", parent=self)
+        if not name or not name.strip():
+            return
+        week = self._ask_week(self.owner.week)
+        if week:
+            self.owner.t.set_member(name, week)
+            self.owner.refresh()
+
+    def change(self):
+        for n in self.tree.selection():
+            week = self._ask_week(self.owner.t.members[n].get("since") or self.owner.week)
+            if week:
+                self.owner.t.set_member(n, week)
+        self.owner.refresh()
+
+    def remove(self):
+        sel = self.tree.selection()
+        if sel and messagebox.askyesno("Retirer", "Retirer ces membres de la liste ? (leurs dons restent "
+                                                  "dans l'historique)", parent=self):
+            for n in sel:
+                self.owner.t.remove_member(n)
+            self.owner.refresh()

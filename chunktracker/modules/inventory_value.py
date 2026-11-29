@@ -188,6 +188,10 @@ class InventoryWindow(tk.Toplevel):
         z = self.icfg["zones"].get(self.v_zone.get())
         if not z:
             return
+        if not winutil.game_active():
+            self.l_warn.configure(text="Scan annulé : Paladium n'était pas au premier plan. Recommence et "
+                                       "clique dans le jeu pendant le compte à rebours.")
+            return
         self.icfg["zone"] = self.v_zone.get()
         self.l_warn.configure(text="Scan en cours…")
 
@@ -559,11 +563,14 @@ class InventoryWindow(tk.Toplevel):
             try:
                 while not stop.is_set():
                     if self.icfg["shop_mode"] == "clic":
-                        down = shopreader.mouse_down()
+                        down = shopreader.mouse_down() and winutil.game_active()
                         if was_down and not down:      # clic relâché
                             read_after_click(g)
                         was_down = down
                         stop.wait(0.03)
+                        continue
+                    if not winutil.game_active():
+                        stop.wait(0.3)
                         continue
                     try:
                         rd, _, _ = self._read_shop_once(g)

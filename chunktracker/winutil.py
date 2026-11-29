@@ -1,9 +1,11 @@
 """Petites fonctions Windows (via ctypes, sans hook ni injection)."""
 from __future__ import annotations
 
+import os
 import queue
 import sys
 import threading
+import time
 
 IS_WIN = sys.platform == "win32"
 
@@ -24,6 +26,56 @@ def set_dpi_aware() -> None:
             user32.SetProcessDPIAware()
         except Exception:
             pass
+
+
+# ---------------------------------------------------------------- uniquement sur Paladium
+
+GAME = {"enabled": True, "title": "Paladium"}
+_cache = {"t": 0.0, "v": True}
+_lock = threading.Lock()
+
+
+def configure_game(enabled: bool, title: str) -> None:
+    GAME["enabled"] = bool(enabled)
+    GAME["title"] = (title or "").strip() or "Paladium"
+    _cache["t"] = 0.0
+
+
+def foreground_window() -> tuple[str, int]:
+    """(titre, pid) de la fenêtre au premier plan."""
+    if not IS_WIN:
+        return "", 0
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return "", 0
+    n = user32.GetWindowTextLengthW(hwnd)
+    buf = ctypes.create_unicode_buffer(n + 1)
+    user32.GetWindowTextW(hwnd, buf, n + 1)
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return buf.value, pid.value
+
+
+def title_matches(title: str, pid: int, keyword: str, own_pid: int) -> bool:
+    """Vrai si la fenêtre est celle du jeu (et pas une fenêtre de cette app, « Paladium Outils »)."""
+    return bool(title) and pid != own_pid and keyword.lower() in title.lower()
+
+
+def game_active() -> bool:
+    """La fenêtre de Paladium est-elle au premier plan ? (toujours vrai si l'option est coupée
+    ou hors Windows). Résultat gardé 150 ms : appelable souvent, depuis n'importe quel thread."""
+    if not GAME["enabled"] or not IS_WIN:
+        return True
+    now = time.monotonic()
+    with _lock:
+        if now - _cache["t"] > 0.15:
+            try:
+                title, pid = foreground_window()
+                _cache["v"] = title_matches(title, pid, GAME["title"], os.getpid())
+            except Exception:
+                _cache["v"] = True
+            _cache["t"] = now
+        return _cache["v"]
 
 
 GWL_EXSTYLE = -20
@@ -89,24 +141,52 @@ class HotkeyThread(threading.Thread):
         self._ready = threading.Event()
 
     def run(self):
+        """Les touches ne sont réservées que quand Paladium est au premier plan : dans les
+        autres applis, elles gardent leur fonction normale."""
         if not IS_WIN:
             self._ready.set()
             return
         self._tid = ctypes.windll.kernel32.GetCurrentThreadId()
-        ids = {}
-        for i, (action, combo) in enumerate(self.bindings.items(), start=1):
-            hk = parse_hotkey(combo or "")
-            if hk and user32.RegisterHotKey(None, i, hk[0] | MOD_NOREPEAT, hk[1]):
-                ids[i] = action
-            elif combo:
-                self.failed.append(f"{action} ({combo})")
+        combos = {i: (action, combo) for i, (action, combo) in enumerate(self.bindings.items(), start=1)}
+        ids: dict[int, str] = {}
+
+        def register():
+            failed = []
+            for i, (action, combo) in combos.items():
+                hk = parse_hotkey(combo or "")
+                if hk and user32.RegisterHotKey(None, i, hk[0] | MOD_NOREPEAT, hk[1]):
+                    ids[i] = action
+                elif combo:
+                    failed.append(f"{action} ({combo})")
+            self.failed = failed
+
+        def unregister():
+            for i in list(ids):
+                user32.UnregisterHotKey(None, i)
+            ids.clear()
+
+        active = game_active()
+        if active:
+            register()
+        else:  # vérifie quand même que les touches sont valides / libres
+            register()
+            unregister()
         self._ready.set()
         msg = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            if msg.message == WM_HOTKEY and msg.wParam in ids:
-                self.events.put(ids[msg.wParam])
-        for i in ids:
-            user32.UnregisterHotKey(None, i)
+        try:
+            while True:
+                while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):  # PM_REMOVE
+                    if msg.message == 0x0012:  # WM_QUIT
+                        return
+                    if msg.message == WM_HOTKEY and msg.wParam in ids and game_active():
+                        self.events.put(ids[msg.wParam])
+                now = game_active()
+                if now != active:
+                    active = now
+                    register() if active else unregister()
+                time.sleep(0.05)
+        finally:
+            unregister()
 
     def wait_ready(self, timeout=2.0):
         self._ready.wait(timeout)

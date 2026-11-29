@@ -119,3 +119,14 @@ def test_legacy_v1_file_is_reused():
         assert s.is_visited(3, 4) and s.get_mark(3, 4) == "base"
         s.save()
         assert (Path(d) / "S" / "W" / "Mathis.json").exists()
+
+
+def test_game_window_match():
+    from chunktracker.winutil import title_matches, game_active, configure_game
+    assert title_matches("Paladium - 1.7.10", 10, "Paladium", 99)
+    assert title_matches("PALADIUM", 10, "paladium", 99)
+    assert not title_matches("Paladium Outils 1.1.0", 99, "Paladium", 99)   # notre propre fenêtre
+    assert not title_matches("Discord", 10, "Paladium", 99)
+    assert not title_matches("", 10, "Paladium", 99)
+    configure_game(True, "")
+    assert game_active()  # hors Windows : toujours actif

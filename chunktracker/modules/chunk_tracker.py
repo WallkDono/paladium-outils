@@ -375,6 +375,8 @@ class SettingsWindow(tk.Toplevel):
             "ocr_engine": tk.StringVar(value=cfg["ocr_engine"]),
             "text_filter": tk.StringVar(value=cfg["text_filter"]),
             "tesseract_path": tk.StringVar(value=cfg["tesseract_path"]),
+            "game_only": tk.BooleanVar(value=cfg["game_only"]),
+            "game_title": tk.StringVar(value=cfg["game_title"]),
             "corner": tk.StringVar(value=ov["corner"]),
             "size": tk.IntVar(value=ov["size"]),
             "cells": tk.IntVar(value=ov["cells"]),
@@ -402,7 +404,16 @@ class SettingsWindow(tk.Toplevel):
         def combo(var, values):
             return ttk.Combobox(p, textvariable=var, values=values, state="readonly", width=14)
 
-        theme.label(p, "Lecture", font=theme.FONT_B).grid(row=r, column=0, sticky="w"); r += 1
+        theme.label(p, "Uniquement sur Paladium", font=theme.FONT_B).grid(row=r, column=0, sticky="w"); r += 1
+        row("Actif seulement si le jeu est au premier plan",
+            tk.Checkbutton(p, variable=self.vars["game_only"], bg=theme.PANEL, activebackground=theme.PANEL,
+                           selectcolor=theme.PANEL_HI))
+        gt = tk.Frame(p, bg=theme.PANEL)
+        theme.entry(gt, self.vars["game_title"], 18).pack(side="left")
+        self.b_detect = theme.button(gt, "Détecter (3 s)", self.detect_title)
+        self.b_detect.pack(side="left", padx=6)
+        row("Mot dans le titre de la fenêtre du jeu", gt)
+        theme.label(p, "Lecture", font=theme.FONT_B).grid(row=r, column=0, sticky="w", pady=(10, 0)); r += 1
         row("Intervalle entre lectures (ms)", spin(self.vars["interval_ms"], 200, 5000, 100))
         row("Lectures identiques avant d'enregistrer", spin(self.vars["confirm_reads"], 1, 5))
         row("Rayon marqué autour de toi (chunks)", spin(self.vars["visit_radius"], 0, 8))
@@ -429,10 +440,29 @@ class SettingsWindow(tk.Toplevel):
         theme.button(bar, "Enregistrer", self.save, primary=True).pack(side="right")
         theme.button(bar, "Annuler", self.destroy).pack(side="right", padx=8)
 
+    def detect_title(self):
+        """Clique dans le jeu pendant le compte à rebours : on lit le titre de sa fenêtre."""
+        self.b_detect.configure(text="Clique dans le jeu…", state="disabled")
+
+        def grab():
+            title, pid = winutil.foreground_window()
+            self.b_detect.configure(text="Détecter (3 s)", state="normal")
+            if not title or pid == os.getpid():
+                messagebox.showinfo("Détecter", "Je n'ai pas vu la fenêtre du jeu : clique dans Paladium pendant "
+                                                "les 3 secondes.", parent=self)
+                return
+            self.vars["game_title"].set(title)
+            messagebox.showinfo("Détecter", f"Fenêtre du jeu : « {title} ».\nTu peux raccourcir ce texte (par ex. "
+                                            "« Paladium ») s'il contient une version ou ton pseudo.", parent=self)
+            self.lift()
+
+        self.after(3000, grab)
+
     def save(self):
         cfg = self.owner.app.config
         try:
-            for k in ("interval_ms", "confirm_reads", "visit_radius", "ocr_engine", "text_filter", "tesseract_path"):
+            for k in ("interval_ms", "confirm_reads", "visit_radius", "ocr_engine", "text_filter", "tesseract_path",
+                      "game_only", "game_title"):
                 cfg[k] = self.vars[k].get()
             for k in ("corner", "size", "cells", "opacity", "show_coords", "margin_x", "margin_y"):
                 cfg["overlay"][k] = self.vars[k].get()
@@ -477,6 +507,8 @@ class TrackerWindow(tk.Toplevel):
         if not cfg["overlay"]["visible"]:
             self.overlay.withdraw()
         self._dirty_overlay = True
+        self._ov_shown = bool(cfg["overlay"]["visible"])
+        self._picking = False
         self.after(100, self._poll)
         self.after(10_000, self._autosave)
         if self.engine is None:
@@ -598,6 +630,7 @@ class TrackerWindow(tk.Toplevel):
 
     def settings_changed(self):
         cfg = self.app.config
+        winutil.configure_game(cfg["game_only"], cfg["game_title"])
         self.engine, self.engine_error = ocr.make_engine(cfg["ocr_engine"], cfg["tesseract_path"])
         was_running = self.tracker is not None and not self.tracker.paused.is_set()
         self.stop_tracking()
@@ -622,12 +655,13 @@ class TrackerWindow(tk.Toplevel):
 
     def pick_region(self):
         self.overlay.withdraw()
+        self._picking = True
         self.iconify()
 
         def done(region):
+            self._picking = False
+            self._ov_shown = False
             self.deiconify()
-            if self.app.config["overlay"]["visible"]:
-                self.overlay.deiconify()
             if region:
                 self.app.config["region"] = region
                 self.app.config.save()
@@ -707,11 +741,26 @@ class TrackerWindow(tk.Toplevel):
                 except Exception:
                     break
                 self._hotkey(act)
+        self._gate_overlay()
         if self._dirty_overlay:
             self._render_overlay()
             self._dirty_overlay = False
         self._refresh_labels()
         self.after(150, self._poll)
+
+    def _gate_overlay(self):
+        """Mini-carte visible seulement quand Paladium est au premier plan."""
+        if not self.overlay.winfo_exists() or not self.app.config["overlay"]["visible"] or self._picking:
+            return
+        show = winutil.game_active()
+        if show != self._ov_shown:
+            self._ov_shown = show
+            if show:
+                self.overlay.deiconify()
+                winutil.make_click_through(self.overlay)
+                self._dirty_overlay = True
+            else:
+                self.overlay.withdraw()
 
     def _render_overlay(self):
         if not self.overlay.winfo_exists() or not self.app.config["overlay"]["visible"]:
@@ -762,10 +811,10 @@ class TrackerWindow(tk.Toplevel):
         ov = self.app.config["overlay"]
         ov["visible"] = not ov["visible"]
         if ov["visible"]:
-            self.overlay.deiconify()
-            winutil.make_click_through(self.overlay)
-            self._dirty_overlay = True
+            self._ov_shown = False   # _gate_overlay l'affichera si Paladium est au premier plan
+            self._gate_overlay()
         else:
+            self._ov_shown = False
             self.overlay.withdraw()
 
     def mark_menu(self):

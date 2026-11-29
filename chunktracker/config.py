@@ -32,6 +32,8 @@ DEFAULTS = {
         "key": "",                  # clé « anon public » / « publishable »
         "team": "",                 # code d'équipe, le même pour tous les joueurs
     },
+    "game_only": True,              # l'app ne capture / n'affiche / ne réagit que si Paladium est au premier plan
+    "game_title": "Paladium",       # mot cherché dans le titre de la fenêtre du jeu
     "server": "Paladium",
     "world": "Faction",
     # zone de l'écran où lire les coordonnées : None = moitié gauche/haut de l'écran principal
