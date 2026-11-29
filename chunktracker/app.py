@@ -49,6 +49,7 @@ class App:
         self.l_team.pack(side="left")
         theme.button(foot, "Quitter", self.quit).pack(side="right")
         theme.button(foot, "Équipe / partage…", self.open_team).pack(side="right", padx=8)
+        theme.button(foot, f"Mise à jour (v{VERSION})", lambda: self.check_update(manual=True)).pack(side="right")
         self._team_info()
 
     def _card(self, parent, mod) -> tk.Frame:
@@ -69,31 +70,37 @@ class App:
         return card
 
     # ---------------- mises à jour
-    def check_update(self):
+    def check_update(self, manual: bool = False):
+        """Au lancement : silencieux si tout va bien. Bouton « Mise à jour » : dit toujours le résultat."""
         import queue
         import threading
         from . import updater
-        if not self.config.get("auto_update", True):
+        if not manual and not self.config.get("auto_update", True):
             return
         repo = self.config.get("update_repo") or ""
         q: "queue.Queue" = queue.Queue()
 
         def work():
             try:
-                q.put(updater.check(repo))
-            except Exception:
-                q.put(None)            # pas d'Internet / GitHub injoignable : on réessaiera au prochain lancement
+                q.put(("ok", updater.check(repo)))
+            except Exception as e:
+                q.put(("err", str(e)))  # pas d'Internet / GitHub injoignable : on réessaiera au prochain lancement
 
         threading.Thread(target=work, daemon=True).start()
 
         def wait():
             try:
-                info = q.get_nowait()
+                kind, info = q.get_nowait()
             except queue.Empty:
                 self.root.after(300, wait)
                 return
-            if info:
+            if kind == "ok" and info:
                 self.offer_update(info)
+            elif manual and kind == "ok":
+                messagebox.showinfo(APP_NAME, f"Tu as déjà la dernière version ({VERSION}).", parent=self.root)
+            elif manual:
+                messagebox.showerror(APP_NAME, "Impossible de vérifier les mises à jour (Internet, pare-feu ou "
+                                               f"antivirus ?).\n\nDétail : {info}", parent=self.root)
 
         wait()
 
