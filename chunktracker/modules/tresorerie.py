@@ -92,6 +92,8 @@ class TreasuryWindow(tk.Toplevel):
         top.pack(fill="x", padx=12, pady=(12, 6))
         self.l_balance = theme.label(top, "", font=theme.FONT_T, fg=theme.ACCENT, bg=theme.PANEL)
         self.l_balance.grid(row=0, column=0, columnspan=4, sticky="w")
+        self.l_flows = theme.label(top, "", muted=True, bg=theme.PANEL)
+        self.l_flows.grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
         nav = tk.Frame(top, bg=theme.PANEL)
         nav.grid(row=1, column=0, columnspan=4, sticky="w", pady=(8, 0))
         theme.button(nav, "◀", lambda: self.go(-1)).pack(side="left")
@@ -117,10 +119,12 @@ class TreasuryWindow(tk.Toplevel):
         self.l_reader.grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
         self._reader_info()
 
-        self.tree = ttk.Treeview(self, columns=("membre", "total", "semaine", "reste"), show="headings", height=12)
-        for col, txt, w, anchor in (("membre", "Membre", 200, "w"), ("total", "Total donné", 140, "e"),
-                                    ("semaine", "Donné cette semaine", 160, "e"),
-                                    ("reste", "Reste à donner", 140, "e")):
+        self.tree = ttk.Treeview(self, columns=("membre", "depose", "retire", "semaine", "reste"), show="headings",
+                                 height=12)
+        for col, txt, w, anchor in (("membre", "Membre", 160, "w"), ("depose", "Total déposé", 120, "e"),
+                                    ("retire", "Total retiré", 120, "e"),
+                                    ("semaine", "Donné cette semaine", 150, "e"),
+                                    ("reste", "Reste à donner", 130, "e")):
             self.tree.heading(col, text=txt)
             self.tree.column(col, width=w, anchor=anchor)
         self.tree.tag_configure("doit", foreground=theme.BAD)
@@ -142,19 +146,23 @@ class TreasuryWindow(tk.Toplevel):
         for i in range(3):
             act.columnconfigure(i, weight=1)
         theme.label(self, "Double-clic sur un membre pour ajouter un don. « Reste à donner » = montants dus depuis "
-                          "son arrivée jusqu'à la semaine affichée, moins ce qu'il a donné (ses retraits sont déduits).",
+                          "son arrivée jusqu'à la semaine affichée, moins ce qu'il a déposé et plus ce qu'il a retiré.",
                     muted=True, font=theme.FONT_S, wraplength=680, justify="left").pack(anchor="w", padx=12,
                                                                                        pady=(2, 10))
 
     def refresh(self):
         if not self.winfo_exists():
             return
+        tin, tout = self.t.totals()
         self.l_balance.configure(text=f"Solde de la faction : {money(self.t.balance())}")
+        self.l_flows.configure(text=f"Entrées : {money(tin)}   ·   Sorties / dépenses : − {money(tout)}   ·   "
+                                    f"{len(self.t.moves)} mouvement(s) enregistrés")
         self.l_week.configure(text=week_label(self.week))
         self.l_due.configure(text=f"Montant dû par membre cette semaine : {money(self.t.due_for(self.week))}")
         self.tree.delete(*self.tree.get_children())
         for r in self.t.table(self.week):
-            self.tree.insert("", "end", iid=r.name, values=(r.name, money(r.total), money(r.week), money(r.remaining)),
+            self.tree.insert("", "end", iid=r.name, values=(r.name, money(r.deposited), ("− " + money(r.withdrawn)) if r.withdrawn else "–",
+                                                        money(r.week), money(r.remaining)),
                              tags=("doit" if r.remaining > 0 else "ok",))
         for w in self.winfo_children():
             if isinstance(w, tk.Toplevel) and hasattr(w, "refresh"):

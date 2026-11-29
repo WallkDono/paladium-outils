@@ -70,6 +70,8 @@ class MemberRow:
     week: float         # donné pendant la semaine affichée
     due: float          # total dû jusqu'à la semaine affichée (incluse)
     given_until: float  # total donné jusqu'à la semaine affichée (incluse)
+    deposited: float = 0.0   # total déposé (sans les retraits)
+    withdrawn: float = 0.0   # total retiré par ce membre
 
     @property
     def remaining(self) -> float:
@@ -209,6 +211,11 @@ class Treasury:
     def balance(self) -> float:
         return round(sum(m.amount if m.kind == "entree" else -m.amount for m in self.moves), 2)
 
+    def totals(self) -> tuple[float, float]:
+        """(total des entrées, total des sorties)."""
+        return (round(sum(m.amount for m in self.moves if m.kind == "entree"), 2),
+                round(sum(m.amount for m in self.moves if m.kind == "sortie"), 2))
+
     def due_for(self, week: str) -> float:
         return self.dues.get(week, 0.0)
 
@@ -235,7 +242,9 @@ class Treasury:
                 total=net(own),
                 week=net(m for m in own if m.week == week),
                 due=round(due, 2),
-                given_until=net(m for m in own if m.week <= week)))
+                given_until=net(m for m in own if m.week <= week),
+                deposited=round(sum(m.amount for m in own if m.kind == "entree"), 2),
+                withdrawn=round(sum(m.amount for m in own if m.kind == "sortie"), 2)))
         rows.sort(key=lambda r: (-r.remaining, r.name.lower()))
         return rows
 
@@ -256,9 +265,10 @@ class Treasury:
         from .inventory import fmt_price
         lines = [f"Trésorerie — {week_label(week)};;;", f"Solde de la faction;{fmt_price(self.balance())};;",
                  f"Montant dû cette semaine;{fmt_price(self.due_for(week))};;", "",
-                 "Membre;Total donné;Donné cette semaine;Reste à donner"]
+                 "Membre;Déposé;Retiré;Donné cette semaine;Reste à donner"]
         for r in self.table(week):
-            lines.append(f"{r.name};{fmt_price(r.total)};{fmt_price(r.week)};{fmt_price(r.remaining)}")
+            lines.append(f"{r.name};{fmt_price(r.deposited)};{fmt_price(r.withdrawn)};{fmt_price(r.week)};"
+                         f"{fmt_price(r.remaining)}")
         lines += ["", "Date;Type;Membre;Montant;Note;Saisi par"]
         for m in self.moves:
             lines.append(f"{m.day};{'Entrée' if m.kind == 'entree' else 'Sortie'};{m.member};"
