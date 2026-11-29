@@ -34,6 +34,7 @@ class App:
         if self.config.sync_ok and self.auth is not None and not self.auth.logged_in:
             self.root.after(600, self.open_team)       # compte renseigné mais pas connecté
         self.root.after(1500, self.check_update)
+        self.root.after(5000, self._auto_backup)
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
 
     def _build(self):
@@ -52,11 +53,15 @@ class App:
 
         foot = tk.Frame(self.root, bg=theme.BG)
         foot.pack(fill="x", padx=20, pady=(0, 14))
-        self.l_team = theme.label(foot, "", muted=True, font=theme.FONT_S, justify="left")
-        self.l_team.pack(side="left")
-        theme.button(foot, "Quitter", self.quit).pack(side="right")
-        theme.button(foot, "Équipe / partage…", self.open_team).pack(side="right", padx=8)
-        theme.button(foot, f"Mise à jour (v{VERSION})", lambda: self.check_update(manual=True)).pack(side="right")
+        self.l_team = theme.label(foot, "", muted=True, font=theme.FONT_S, justify="left", wraplength=860)
+        self.l_team.pack(side="top", anchor="w", pady=(0, 6))
+        btns = tk.Frame(foot, bg=theme.BG)
+        btns.pack(side="top", fill="x")
+        theme.button(btns, "Quitter", self.quit).pack(side="right")
+        theme.button(btns, "Équipe / partage…", self.open_team).pack(side="right", padx=8)
+        theme.button(btns, "Sauvegardes…", lambda: BackupWindow(self)).pack(side="right")
+        theme.button(btns, f"Mise à jour (v{VERSION})", lambda: self.check_update(manual=True)).pack(side="right",
+                                                                                                    padx=8)
         self._team_info()
 
     def _card(self, parent, mod) -> tk.Frame:
@@ -198,6 +203,8 @@ class App:
         if c.sync_ok:
             st = self.sync.status if self.sync else "arrêtée"
             txt = f"Joueur : {c.player}  ·  synchro en ligne (équipe « {c['sync']['team']} ») : {st}"
+            if self.sync is not None and self.sync.role:
+                txt += f"  ·  rôle : {self.sync.role}"
         elif c.shared_ok:
             txt = f"Joueur : {c.player}  ·  données partagées avec l'équipe"
         elif (c.get("shared_dir") or "").strip():
@@ -208,6 +215,26 @@ class App:
 
     def open_team(self):
         TeamDialog(self)
+
+    # ---------------- sauvegardes
+    def backup_dest(self):
+        from .backup import backup_dir
+        return backup_dir(self.config.local_dir, self.config.data_dir)
+
+    def _auto_backup(self):
+        """Une sauvegarde par jour (au lancement, puis vérifié toutes les heures), en arrière-plan."""
+        import threading
+        from . import journal
+        from .backup import daily_backup
+        data_dir, dest = self.config.data_dir, self.backup_dest()
+
+        def work():
+            try:
+                daily_backup(data_dir, dest)
+            except Exception as e:  # une sauvegarde ratée ne doit jamais gêner l'app
+                journal.write("Sauvegarde automatique impossible", str(e))
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(3600_000, self._auto_backup)
 
     def team_changed(self):
         self.start_sync()
@@ -268,6 +295,93 @@ class App:
 
     def run(self):
         self.root.mainloop()
+
+
+class BackupWindow(tk.Toplevel):
+    """Liste des sauvegardes automatiques, avec « Sauvegarder maintenant » et « Restaurer »."""
+
+    def __init__(self, app: "App"):
+        super().__init__(app.root)
+        self.app = app
+        theme.style_window(self, "Sauvegardes")
+        self.transient(app.root)
+        self.geometry("700x440")
+        theme.label(self, "Une sauvegarde est faite automatiquement chaque jour (30 jours gardés). Restaurer "
+                          "remet TES données telles qu'elles étaient ce jour-là, puis les renvoie à l'équipe : "
+                          "pratique pour annuler une remise à zéro ou une importation ratée.",
+                    muted=True, font=theme.FONT_S, wraplength=660, justify="left").pack(anchor="w", padx=12,
+                                                                                       pady=(12, 6))
+        from tkinter import ttk
+        self.tree = ttk.Treeview(self, columns=("date", "fichiers", "taille"), show="headings", height=10)
+        for c, t, w, a in (("date", "Date", 280, "w"), ("fichiers", "Fichiers", 90, "e"),
+                           ("taille", "Taille", 90, "e")):
+            self.tree.heading(c, text=t)
+            self.tree.column(c, width=w, anchor=a)
+        self.tree.pack(fill="both", expand=True, padx=12)
+        bar = tk.Frame(self, bg=theme.BG)
+        bar.pack(fill="x", padx=12, pady=12)
+        theme.button(bar, "Restaurer la sauvegarde choisie", self.restore, primary=True).pack(side="left")
+        theme.button(bar, "Sauvegarder maintenant", self.backup_now).pack(side="left", padx=6)
+        theme.button(bar, "Ouvrir le dossier", self.open_folder).pack(side="left")
+        theme.button(bar, "Fermer", self.destroy).pack(side="right")
+        self.refresh()
+
+    def refresh(self):
+        from .backup import list_backups
+        self.items = {}
+        self.tree.delete(*self.tree.get_children())
+        for b in list_backups(self.app.backup_dest()):
+            iid = self.tree.insert("", "end", values=(b.label, b.files, f"{max(1, b.size // 1024)} Ko"))
+            self.items[iid] = b
+        if not self.items:
+            self.tree.insert("", "end", values=("Aucune sauvegarde pour l'instant", "", ""))
+
+    def backup_now(self):
+        import time
+        from .backup import make_backup
+        made = make_backup(self.app.config.data_dir, self.app.backup_dest(), time.strftime("%Y-%m-%d_%Hh%M"))
+        if made is None:
+            messagebox.showinfo("Sauvegarde", "Rien à sauvegarder pour l'instant.", parent=self)
+        self.refresh()
+
+    def open_folder(self):
+        import os
+        d = self.app.backup_dest()
+        d.mkdir(parents=True, exist_ok=True)
+        if hasattr(os, "startfile"):
+            os.startfile(str(d))
+        else:
+            messagebox.showinfo("Dossier", str(d), parent=self)
+
+    def restore(self):
+        from .backup import restore
+        from .storage import safe_name
+        sel = [self.items[i] for i in self.tree.selection() if i in self.items]
+        if not sel:
+            messagebox.showinfo("Restaurer", "Choisis une sauvegarde dans la liste.", parent=self)
+            return
+        b = sel[0]
+        opened = [w for w in self.app.open_windows.values() if w.winfo_exists()]
+        if opened:
+            messagebox.showinfo("Restaurer", "Ferme d'abord les outils ouverts (tracker, trésorerie…).",
+                                parent=self)
+            return
+        if not messagebox.askyesno("Restaurer", f"Remettre tes données comme le {b.label} ?\n\n"
+                                                "Ce que tu as saisi depuis sera remplacé (une sauvegarde de "
+                                                "l'état actuel est faite juste avant, au cas où).", parent=self):
+            return
+        try:
+            n = restore(b.path, self.app.config.data_dir, f"{safe_name(self.app.config.player)}.json",
+                        self.app.backup_dest())
+        except Exception as e:
+            messagebox.showerror("Restaurer", f"Restauration impossible : {e}", parent=self)
+            return
+        if self.app.sync is not None:
+            self.app.sync.kick()
+        self.app.team_changed()
+        messagebox.showinfo("Restaurer", f"{n} fichier(s) remis. Tes données sont envoyées à l'équipe.",
+                            parent=self)
+        self.refresh()
 
 
 class TeamDialog(tk.Toplevel):

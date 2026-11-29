@@ -89,3 +89,26 @@ def test_auth_required_and_login():
     fake_supabase.USERS["alice@test.fr"] = "motdepasse-A1"
     auth2.logout()
     assert not auth2.logged_in and saved[-1] == ("alice@test.fr", "")
+
+
+def test_roles_pulled_and_applied():
+    from chunktracker.sync import Auth, load_roles, can_edit
+    from chunktracker.treasury import Treasury
+    auth = Auth(URL, "cle-test")
+    auth.login("alice@test.fr", "motdepasse-A1")
+    root = Path(tempfile.mkdtemp())
+    th = SyncThread(root, "Alice", URL, "cle-test", "secu2", auth=auth)
+    th.cycle()                                   # vue absente : pas de rôles
+    assert load_roles(root) is None and can_edit(None, "Bob")
+    fake_supabase.EQUIPE = [{"pseudo": "Alice", "role": "chef"}, {"pseudo": "Bob", "role": "membre"}]
+    try:
+        th._roles_at = 0
+        th.cycle()
+        roles = load_roles(root)
+        assert roles == {"alice": "chef", "bob": "membre"} and th.role == "chef"
+        assert can_edit(roles, "Alice") and not can_edit(roles, "Bob")
+    finally:
+        fake_supabase.EQUIPE = None
+    th._roles_at = 0
+    th.cycle()
+    assert load_roles(root) is None

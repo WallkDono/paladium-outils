@@ -23,13 +23,17 @@ Ensuite **chaque joueur** : Équipe / partage → **Synchro en ligne** → colle
 
 L'app envoie tes changements et récupère ceux de l'équipe toutes les 5 secondes. Sans Internet, elle continue en local et renvoie tout au retour de la connexion. Sur un nouveau PC, il suffit de remettre le même pseudo et le même code : tes données reviennent.
 
-### Comptes : seuls les membres peuvent se connecter
+### Comptes et rôles : seuls les membres peuvent se connecter
 Pour que personne d'autre ne puisse lire ou modifier les données, le chef d'équipe fait une seule fois :
-1. **SQL Editor** → colle le contenu de **`supabase_securite.sql`** → **Run**. Dès lors, l'URL et la clé ne suffisent plus : il faut un compte.
-2. **Authentication → Sign In / Providers** : décoche **Allow new users to sign up** (personne ne peut se créer un compte tout seul) → **Save**.
-3. **Authentication → Users → Add user → Create new user** : e-mail du joueur, mot de passe, coche **Auto Confirm User**. Un compte par joueur.
+1. **Authentication → Sign In / Providers** : décoche **Allow new users to sign up** (personne ne peut se créer un compte tout seul) → **Save**.
+2. **Authentication → Users → Add user → Create new user** : e-mail du joueur, mot de passe, coche **Auto Confirm User**. Un compte par joueur.
+3. **SQL Editor** → colle le contenu de **`supabase_securite.sql`**. En bas du fichier, complète la liste des joueurs (e-mail, pseudo **exactement** comme dans l'app, rôle `chef`, `admin` ou `membre`), enlève les `--` devant ces lignes → **Run**.
 
-Chaque joueur, dans Équipe / partage : entre son **e-mail** et son **mot de passe** → **Se connecter** → **Enregistrer**. Le mot de passe n'est jamais enregistré sur le PC (seule la session l'est) ; il peut le changer avec **Changer mon mot de passe**. Pour retirer un joueur : supprime son compte dans Authentication → Users.
+Dès lors, l'URL et la clé ne suffisent plus : il faut un compte qui figure dans la liste. Chacun ne peut écrire que les données de **son** pseudo.
+
+**Rôles dans la trésorerie** : le chef et les admins peuvent tout faire (importer la banque, ajouter / supprimer des lignes, commentaires, montants dus, membres, repartir à zéro). Les membres voient tout mais en **lecture seule** : leurs boutons sont grisés, et même un fichier trafiqué par un membre est ignoré par les autres. Pour changer un rôle : relance la ligne `insert … on conflict …` avec le nouveau rôle (pris en compte en moins d'une minute).
+
+Chaque joueur, dans Équipe / partage : entre son **e-mail** et son **mot de passe** → **Se connecter** → **Enregistrer**. Le mot de passe n'est jamais enregistré sur le PC (seule la session l'est) ; il peut le changer avec **Changer mon mot de passe**. Pour retirer un joueur : supprime son compte dans Authentication → Users et sa ligne dans `paladium_roles`.
 
 ### Dossier partagé
 Un même dossier Google Drive, OneDrive ou Dropbox, partagé entre vous et synchronisé sur chaque PC. Plus lent (le temps que le Drive synchronise) mais sans compte à créer.
@@ -40,6 +44,12 @@ Chaque joueur n'écrit que **ses propres données** et l'app fusionne celles de 
 - Sur la mini-carte : **vert** = chunks où tu es passé, **bleu** = chunks visités seulement par un coéquipier.
 - Marques et prix : c'est la modification **la plus récente** qui gagne, quel que soit le joueur.
 - « Vider ce profil » n'efface que **tes** données.
+
+## Sauvegardes
+
+Chaque jour, l'app fait toute seule une sauvegarde des données (les tiennes et celles de l'équipe), gardée 30 jours dans `donnees/sauvegardes/`. Bouton **« Sauvegardes… »** du menu : liste des sauvegardes, **Sauvegarder maintenant**, et **Restaurer**.
+
+Restaurer remet **tes** données comme elles étaient ce jour-là et les renvoie à l'équipe : c'est ce qui permet d'annuler une remise à zéro ou une importation ratée (fais-le depuis le PC de celui qui a fait l'erreur). Les données des coéquipiers ne sont pas écrasées. Une sauvegarde de l'état actuel est faite juste avant, au cas où. Ferme les outils ouverts avant de restaurer.
 
 ## Uniquement sur Paladium
 

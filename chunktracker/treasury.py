@@ -97,19 +97,42 @@ class MemberRow:
         return max(0.0, round(self.due - self.given_until, 2))
 
 
+EDITOR_ROLES = ("chef", "admin")
+
+
 class Treasury:
-    def __init__(self, folder: Path, player: str = "moi"):
+    def __init__(self, folder: Path, player: str = "moi", roles: Optional[dict] = None):
         self.team = TeamFolder(folder, player)
         self.player = self.team.player
+        # rôles de l'équipe {pseudo en minuscules: "chef" | "admin" | "membre"} ; None = pas de rôles
+        self.roles = roles
         own = self.team.own({})
         self.mine: dict = {"moves": own.get("moves", {}), "dues": own.get("dues", {}),
                            "members": own.get("members", {}), "wiped_at": own.get("wiped_at", 0)}
         self.team.changed()
         self._merge()
 
+    def is_editor(self, player: str) -> bool:
+        return self.roles is None or self.roles.get((player or "").lower()) in EDITOR_ROLES
+
+    @property
+    def can_edit(self) -> bool:
+        """Ce joueur peut-il modifier la trésorerie (chef ou admin, ou équipe sans rôles) ?"""
+        return self.is_editor(self.player)
+
+    @property
+    def role(self) -> str:
+        return "" if self.roles is None else self.roles.get(self.player.lower(), "membre")
+
+    def _check_edit(self):
+        if not self.can_edit:
+            raise PermissionError("Seuls le chef et les admins peuvent modifier la trésorerie.")
+
     # ---------- fusion ----------
     def _merge(self):
-        sources = [self.mine] + list(self.team.others().values())
+        # seules les données des chefs / admins comptent : ce qu'un membre écrirait est ignoré par tous
+        sources = [d for p, d in [(self.player, self.mine)] + list(self.team.others().items())
+                   if self.is_editor(p)]
         moves: dict[str, dict] = {}
         dues: dict[str, dict] = {}
         members: dict[str, dict] = {}
@@ -163,6 +186,7 @@ class Treasury:
     # ---------- saisie ----------
     def add(self, kind: str, amount: float, member: str = "", note: str = "",
             day: Optional[dt.date] = None, comment: str = "") -> str:
+        self._check_edit()
         if kind not in ("entree", "sortie"):
             raise ValueError(kind)
         if amount <= 0:
@@ -181,6 +205,7 @@ class Treasury:
         return mid
 
     def delete(self, move_id: str):
+        self._check_edit()
         cur = self._raw.get(move_id)
         if cur is None or cur.get("del"):
             return
@@ -189,12 +214,14 @@ class Treasury:
 
     def wipe(self):
         """Repart complètement à zéro, pour toute l'équipe : mouvements, membres, montants dus."""
+        self._check_edit()
         self.mine = {"moves": {}, "dues": {}, "members": {}, "wiped_at": time.time()}
         self.save()
 
     def reset_bank(self, keep_comments: bool = True):
         """Oublie les lignes importées depuis la banque (pour les relire). Elles sont marquées supprimées
         et ne servent plus de repère ; les lignes relues reprennent leurs commentaires."""
+        self._check_edit()
         now = time.time()
         for mid, m in self._raw.items():
             if "bank_seq" in m and not m.get("bank_reset"):
@@ -203,6 +230,7 @@ class Treasury:
         self.save()
 
     def set_comment(self, move_id: str, comment: str):
+        self._check_edit()
         cur = self._raw.get(move_id)
         if cur is None or cur.get("del"):
             return
@@ -217,6 +245,7 @@ class Treasury:
 
     def set_due(self, week: str, amount: Optional[float]):
         """Montant que chaque membre doit donner pour cette semaine (None = rien de dû)."""
+        self._check_edit()
         self.mine["dues"][week] = {"amount": None if amount is None else round(float(amount), 2),
                                    "at": time.time(), "by": self.player}
         self.save()
@@ -226,10 +255,12 @@ class Treasury:
                                                    "del": delete}
 
     def set_member(self, name: str, since_week: str):
+        self._check_edit()
         self._set_member(name, since_week)
         self.save()
 
     def remove_member(self, name: str):
+        self._check_edit()
         self._set_member(name, self.members.get(name, {}).get("since", week_of(dt.date.today())), delete=True)
         self.save()
 
@@ -248,6 +279,7 @@ class Treasury:
         treasuryreader.plan_merge (la ligne se place juste avant bank_known[index]).
         Les identifiants ne dépendent que du contenu et de la position : deux joueurs qui importent
         les mêmes lignes produisent les mêmes mouvements (pas de doublon après synchro)."""
+        self._check_edit()
         self._comments_by_key: dict = {}
         for m in sorted(self._raw.values(), key=lambda m: -m.get("bank_seq", 0)):
             if m.get("bank_reset") and m.get("comment"):

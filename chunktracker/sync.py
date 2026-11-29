@@ -20,10 +20,29 @@ from pathlib import Path
 from .storage import read_json, safe_name, write_json
 
 TABLE = "paladium_sync"
+ROLES_VIEW = "paladium_equipe"
+ROLES_FILE = ".roles.json"
+EDITOR_ROLES = ("chef", "admin")
 
 
 class SyncError(Exception):
     pass
+
+
+class NoTable(Exception):
+    pass
+
+
+def load_roles(root: Path) -> dict | None:
+    """Rôles de l'équipe reçus du serveur. None = pas de rôles : tout le monde peut tout modifier."""
+    d = read_json(Path(root) / ROLES_FILE)
+    if not isinstance(d, dict) or not any(r in EDITOR_ROLES for r in d.values()):
+        return None          # liste vide ou sans chef : on ne bloque personne
+    return {str(k).lower(): str(v) for k, v in d.items()}
+
+
+def can_edit(roles: dict | None, player: str) -> bool:
+    return roles is None or roles.get(safe_name(player).lower()) in EDITOR_ROLES
 
 
 class AuthError(SyncError):
@@ -139,12 +158,13 @@ class Auth:
 
 class SupabaseClient:
     def __init__(self, url: str, key: str, timeout: float = 10, auth: Auth | None = None):
-        self.base = url.strip().rstrip("/") + f"/rest/v1/{TABLE}"
+        self.rest = url.strip().rstrip("/") + "/rest/v1/"
+        self.base = self.rest + TABLE
         self.key = key.strip()
         self.timeout = timeout
         self.auth = auth
 
-    def _req(self, method: str, query: str = "", body=None, prefer: str = ""):
+    def _req(self, method: str, query: str = "", body=None, prefer: str = "", table: str = TABLE):
         headers = {"apikey": self.key, "Content-Type": "application/json", "Accept": "application/json"}
         if self.auth is not None:
             headers["Authorization"] = f"Bearer {self.auth.token()}"
@@ -153,13 +173,18 @@ class SupabaseClient:
         if prefer:
             headers["Prefer"] = prefer
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        req = urllib.request.Request(self.base + query, data=data, method=method, headers=headers)
+        req = urllib.request.Request(self.rest + table + query, data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 raw = r.read()
                 return json.loads(raw) if raw else None
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:300]
+            if table != TABLE and e.code == 404:
+                raise NoTable(table)
+            if e.code == 403 and "row-level security" in detail and method != "GET":
+                raise AuthError("Écriture refusée : ton compte n'est pas relié à ce pseudo (demande au chef de "
+                                "vérifier la liste des membres dans Supabase).")
             if e.code in (401, 403) and self.auth is not None:
                 raise AuthError("Accès refusé : ton compte n'a pas accès aux données de l'équipe. " + detail)
             if e.code in (401, 403) and "42501" in detail:
@@ -183,6 +208,14 @@ class SupabaseClient:
         if since:
             q["updated_at"] = f"gt.{since}"
         return self._req("GET", "?" + urllib.parse.urlencode(q)) or []
+
+    def roles(self) -> dict | None:
+        """{pseudo en minuscules: rôle}, ou None si l'équipe n'utilise pas les rôles."""
+        try:
+            rows = self._req("GET", "?select=pseudo,role", table=ROLES_VIEW) or []
+        except NoTable:
+            return None
+        return {str(r.get("pseudo", "")).lower(): str(r.get("role", "membre")) for r in rows if r.get("pseudo")}
 
     def test(self, team: str) -> int:
         """Vérifie l'accès. Renvoie le nb de lignes de l'équipe."""
@@ -219,6 +252,8 @@ class SyncThread(threading.Thread):
         self.ok = False
         self.last_ok = 0.0
         self.downloaded = 0
+        self._roles_at = 0.0
+        self.role = ""
 
     def stop(self):
         self._stop.set()
@@ -251,8 +286,23 @@ class SyncThread(threading.Thread):
     def cycle(self):
         self.push()
         self.pull()
+        if time.time() - self._roles_at > 60:
+            self.pull_roles()
         write_json(self.state_path, {"team": self.team, "player": self.player, "since": self.since,
                                      "sent": self.sent})
+
+    def pull_roles(self):
+        roles = self.client.roles()
+        self._roles_at = time.time()
+        path = self.root / ROLES_FILE
+        if roles is None:
+            self.role = ""
+            if path.exists():
+                path.unlink()
+            return
+        self.role = roles.get(self.player.lower(), "")
+        if read_json(path) != roles:
+            write_json(path, roles)
 
     def push(self):
         rows, pending = [], {}

@@ -64,8 +64,28 @@ class TreasuryWindow(tk.Toplevel):
 
     # ------------------------------------------------------------ données
     def _open_data(self):
+        from ..sync import load_roles
         cfg = self.app.config
-        self.t = Treasury(cfg.data_dir / "faction" / "tresorerie", cfg.player)
+        self.roles = load_roles(cfg.data_dir) if cfg.sync_ok else None
+        self.t = Treasury(cfg.data_dir / "faction" / "tresorerie", cfg.player, self.roles)
+
+    def guard(self, fn):
+        """Action de modification : seulement pour le chef et les admins."""
+        def run(*a):
+            if not self.t.can_edit:
+                messagebox.showinfo("Lecture seule", "Seuls le chef et les admins de la faction peuvent modifier "
+                                                     "la trésorerie. Tu peux tout consulter.", parent=self)
+                return
+            return fn(*a)
+        return run
+
+    def edit_button(self, parent, text, fn, **kw):
+        b = theme.button(parent, text, self.guard(fn), **kw)
+        b._bg = b.cget("bg")
+        self.edit_buttons.append(b)
+        if not self.t.can_edit:
+            b.configure(state="disabled", bg=theme.PANEL_HI, disabledforeground=theme.MUTED)
+        return b
 
     def reload_data(self):
         self._open_data()
@@ -75,7 +95,11 @@ class TreasuryWindow(tk.Toplevel):
         if not self.winfo_exists():
             return
         try:
-            if self.t.refresh():
+            from ..sync import load_roles
+            cfg = self.app.config
+            if (load_roles(cfg.data_dir) if cfg.sync_ok else None) != self.roles:
+                self.reload_data()          # rôles changés par le chef
+            elif self.t.refresh():
                 self.refresh()
         except OSError:
             pass
@@ -83,6 +107,7 @@ class TreasuryWindow(tk.Toplevel):
 
     # ------------------------------------------------------------ interface
     def _build(self):
+        self.edit_buttons = []
         top = theme.panel(self)
         top.pack(fill="x", padx=12, pady=(12, 6))
         self.l_balance = theme.label(top, "", font=theme.FONT_T, fg=theme.ACCENT, bg=theme.PANEL)
@@ -100,16 +125,18 @@ class TreasuryWindow(tk.Toplevel):
         due.grid(row=2, column=0, columnspan=4, sticky="w", pady=(8, 0))
         self.l_due = theme.label(due, "", bg=theme.PANEL)
         self.l_due.pack(side="left")
-        theme.button(due, "Modifier", self.edit_due).pack(side="left", padx=8)
+        self.edit_button(due, "Modifier", self.edit_due).pack(side="left", padx=8)
+        self.l_role = theme.label(top, "", bg=theme.PANEL, font=theme.FONT_S)
+        self.l_role.grid(row=0, column=4, sticky="ne")
 
         game = theme.panel(self)
         game.pack(fill="x", padx=12, pady=6)
         theme.label(game, "Lecture de la banque de faction", font=theme.FONT_B, bg=theme.PANEL).grid(row=0, column=0, sticky="w")
-        theme.button(game, "Importer depuis la banque…", lambda: ImportDialog(self), primary=True
-                     ).grid(row=0, column=1, padx=6)
+        self.edit_button(game, "Importer depuis la banque…", lambda: ImportDialog(self), primary=True
+                         ).grid(row=0, column=1, padx=6)
         theme.button(game, "Choisir la zone…", self.pick_zone).grid(row=0, column=2, padx=6)
         theme.button(game, "Tester (3 s)", self.test_reader).grid(row=0, column=3)
-        theme.button(game, "Repartir à zéro", self.reimport).grid(row=0, column=4, padx=6)
+        self.edit_button(game, "Repartir à zéro", self.reimport).grid(row=0, column=4, padx=6)
         self.l_reader = theme.label(game, "", muted=True, font=theme.FONT_S, bg=theme.PANEL, wraplength=880,
                                     justify="left")
         self.l_reader.grid(row=1, column=0, columnspan=5, sticky="w", pady=(4, 0))
@@ -140,7 +167,7 @@ class TreasuryWindow(tk.Toplevel):
         self.tree = section(0, 0, "Cette semaine, par membre", (
             ("membre", "Membre", 110, "w"), ("semaine", "Donné", 110, "e"),
             ("retire", "Retiré", 110, "e"), ("reste", "Reste à donner", 115, "e")), 7)
-        self.tree.bind("<Double-1>", self._add_for_member)
+        self.tree.bind("<Double-1>", self.guard(self._add_for_member))
         # 2) récap total, depuis le début
         self.recap = section(0, 1, "Récap total (depuis le début)", (
             ("membre", "Membre", 100, "w"), ("depose", "Déposé", 100, "e"),
@@ -151,14 +178,14 @@ class TreasuryWindow(tk.Toplevel):
             ("retrait", "Retrait", 110, "e"), ("comment", "Commentaire", 170, "w"), ("note", "Note", 150, "w"),
             ("par", "Saisi par", 90, "w")), 8, colspan=2)
         self.lines.tag_configure("faction", foreground=theme.ACCENT)
-        self.lines.bind("<Double-1>", self._edit_comment)
+        self.lines.bind("<Double-1>", self.guard(self._edit_comment))
 
         act = tk.Frame(self, bg=theme.BG)
         act.pack(fill="x", padx=12, pady=4)
-        theme.button(act, "+ Entrée d'argent", lambda: MoveDialog(self, "entree"), primary=True
-                     ).grid(row=0, column=0, sticky="ew", padx=(0, 6), pady=3)
-        theme.button(act, "− Sortie d'argent", lambda: MoveDialog(self, "sortie")
-                     ).grid(row=0, column=1, sticky="ew", padx=6, pady=3)
+        self.edit_button(act, "+ Entrée d'argent", lambda: MoveDialog(self, "entree"), primary=True
+                         ).grid(row=0, column=0, sticky="ew", padx=(0, 6), pady=3)
+        self.edit_button(act, "− Sortie d'argent", lambda: MoveDialog(self, "sortie")
+                         ).grid(row=0, column=1, sticky="ew", padx=6, pady=3)
         theme.button(act, "Membres…", lambda: MembersWindow(self)).grid(row=0, column=2, sticky="ew", padx=6, pady=3)
         theme.button(act, "Historique", lambda: HistoryWindow(self)).grid(row=1, column=0, sticky="ew", padx=(0, 6), pady=3)
         theme.button(act, "Détail par semaine", lambda: MatrixWindow(self)
@@ -175,6 +202,14 @@ class TreasuryWindow(tk.Toplevel):
         if not self.winfo_exists():
             return
         self._reader_info()
+        ro = not self.t.can_edit
+        for b in self.edit_buttons:
+            if b.winfo_exists():
+                b.configure(state="disabled" if ro else "normal", bg=theme.PANEL_HI if ro else b._bg,
+                            disabledforeground=theme.MUTED)
+        role = {"chef": "Chef", "admin": "Admin", "membre": "Membre"}.get(self.t.role, "")
+        self.l_role.configure(text=(f"Rôle : {role}" + ("  ·  lecture seule" if ro else "")) if role else "",
+                              fg=theme.MUTED if ro else theme.GOOD)
         tin, tout = self.t.totals()
         self.l_balance.configure(text=f"Solde de la faction : {money(self.t.balance())}")
         self.l_flows.configure(text=f"Entrées : {money(tin)}   ·   Sorties / dépenses : − {money(tout)}   ·   "
@@ -636,7 +671,7 @@ class HistoryWindow(tk.Toplevel):
         self.tree.pack(fill="both", expand=True, padx=10, pady=10)
         bar = tk.Frame(self, bg=theme.BG)
         bar.pack(fill="x", padx=10, pady=(0, 10))
-        theme.button(bar, "Supprimer la ligne", self.delete).pack(side="left")
+        owner.edit_button(bar, "Supprimer la ligne", self.delete).pack(side="left")
         self.refresh()
 
     def refresh(self):
@@ -708,9 +743,9 @@ class MembersWindow(tk.Toplevel):
         self.tree.pack(fill="both", expand=True, padx=10)
         bar = tk.Frame(self, bg=theme.BG)
         bar.pack(fill="x", padx=10, pady=10)
-        theme.button(bar, "Ajouter", self.add, primary=True).pack(side="left")
-        theme.button(bar, "Changer l'arrivée", self.change).pack(side="left", padx=6)
-        theme.button(bar, "Retirer", self.remove).pack(side="left")
+        owner.edit_button(bar, "Ajouter", self.add, primary=True).pack(side="left")
+        owner.edit_button(bar, "Changer l'arrivée", self.change).pack(side="left", padx=6)
+        owner.edit_button(bar, "Retirer", self.remove).pack(side="left")
         self.refresh()
 
     def refresh(self):

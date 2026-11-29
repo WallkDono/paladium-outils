@@ -7,6 +7,7 @@ USERS = {"alice@test.fr": "motdepasse-A1"}
 ACCESS = {}      # jeton d'accès -> email
 REFRESH = {}     # jeton de renouvellement -> email (usage unique)
 COUNTER = [0]
+EQUIPE = None    # liste [{"pseudo":..,"role":..}] servie par la vue paladium_equipe ; None = vue absente
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def _json(self, code, obj):
@@ -76,6 +77,12 @@ class H(BaseHTTPRequestHandler):
                 ROWS[(r["team"], r["kind"], r["scope"], r["player"])] = r
         self.send_response(201); self.end_headers()
     def do_GET(self):
+        if self.path.startswith("/rest/v1/paladium_equipe"):
+            if EQUIPE is None:
+                return self._json(404, {"code": "42P01", "message": "relation does not exist"})
+            if not self._user():
+                return self._json(401, {"code": "42501", "message": "permission denied"})
+            return self._json(200, EQUIPE)
         if not self._check(): return
         q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(self.path).query))
         team = q["team"][3:]
