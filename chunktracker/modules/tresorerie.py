@@ -10,7 +10,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from .. import ocr, theme, winutil
 from ..inventory import fmt_price, parse_price
 from ..treasury import Treasury, shift_week, week_label, week_of
-from ..treasuryreader import new_rows, parse_bank_text, preprocess_bank, stitch
+from ..treasuryreader import new_rows, parse_bank_text, preprocess_bank, same_row, stitch
 from .chunk_tracker import RegionSelector
 from .inventory_value import _style_tree
 
@@ -311,29 +311,47 @@ class TreasuryWindow(tk.Toplevel):
         self.tcfg["auto"] = True
         stop = self.reader_stop = threading.Event()
 
+        def stable(a, b):
+            """Deux lectures « pareilles », en tolérant une lettre mal lue (survol de la souris…)."""
+            return bool(a) and b is not None and len(a) == len(b) and all(
+                same_row(x.key, y.key) for x, y in zip(a, b))
+
         def work():
-            g = ocr.Grabber()
-            prev = None
-            try:
-                while not stop.is_set():
+            g = None
+            prev, unstable = None, 0
+            while not stop.is_set():
+                try:
+                    if g is None:
+                        g = ocr.Grabber()
                     if not winutil.game_active():
                         self.reader_q.put(("none", "en attente : Paladium n'est pas au premier plan"))
                         prev = None
                     else:
-                        try:
-                            _, rows, _ = self._read_zone(g)
-                            # même lecture deux fois de suite = fiable (pas pendant un défilement)
-                            if not rows:
-                                self.reader_q.put(("none", "aucune ligne lue (banque fermée ou zone mal placée ?)"))
-                            elif rows == prev:
-                                self.reader_q.put(("rows", rows))
-                            else:
-                                self.reader_q.put(("idle", f"{len(rows)} ligne(s) lue(s), vérification…"))
-                            prev = rows
-                        except Exception as e:
-                            self.reader_q.put(("err", str(e)))
-                    stop.wait(1.0)
-            finally:
+                        text, rows, _ = self._read_zone(g)
+                        if not rows:
+                            self.reader_q.put(("none", "aucune ligne lue (banque fermée ou zone mal placée ?)"))
+                        elif stable(rows, prev):
+                            unstable = 0
+                            self.reader_q.put(("rows", rows))
+                        else:
+                            unstable += 1
+                            if unstable == 6:
+                                from .. import journal
+                                journal.write("Banque : lectures instables", text)
+                            self.reader_q.put(("idle", f"{len(rows)} ligne(s) lue(s), vérification…"))
+                        prev = rows
+                except Exception as e:  # la lecture ne doit jamais s'arrêter pour une erreur
+                    from .. import journal
+                    journal.write("Banque : erreur de lecture", repr(e))
+                    self.reader_q.put(("err", str(e) or e.__class__.__name__))
+                    try:
+                        if g is not None:
+                            g.close()
+                    except Exception:
+                        pass
+                    g = None
+                stop.wait(1.0)
+            if g is not None:
                 g.close()
 
         threading.Thread(target=work, daemon=True).start()
@@ -348,6 +366,17 @@ class TreasuryWindow(tk.Toplevel):
     def _poll_reader(self):
         if not self.winfo_exists():
             return
+        try:
+            self._poll_reader_once()
+        except Exception:   # une erreur ne doit jamais arrêter la lecture
+            import sys
+            from .. import journal
+            journal.exception("Banque : erreur à l'import", *sys.exc_info())
+            self._session = []
+            self._reader_info("⚠ erreur à l'import (notée dans donnees\\journal.txt), on continue…")
+        self.after(500, self._poll_reader)
+
+    def _poll_reader_once(self):
         rows, status = None, None
         while True:
             try:
@@ -369,7 +398,6 @@ class TreasuryWindow(tk.Toplevel):
         if status is not None and self.reader_stop is not None:
             self._reader_info(f"Dernière lecture à {dt.datetime.now():%H:%M:%S} : {status}"
                               + (f"\n{self._last_added}" if getattr(self, "_last_added", "") else ""))
-        self.after(500, self._poll_reader)
 
     def _import(self, rows) -> str:
         self.t.refresh()   # récupère d'abord ce que les coéquipiers ont déjà importé
