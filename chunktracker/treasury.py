@@ -169,6 +169,13 @@ class Treasury:
         low = norm_member(name).lower()
         return next((n for n in self.members if n.lower() == low), None)
 
+    def recent_similar(self, kind: str, member: str, amount: float, within: float = 180.0) -> bool:
+        """Un mouvement identique a-t-il été saisi il y a peu (par exemple lu en jeu par un coéquipier) ?"""
+        now = time.time()
+        low = norm_member(member).lower()
+        return any(m.kind == kind and m.member.lower() == low and abs(m.amount - amount) < 0.005
+                   and now - m.at < within for m in self.moves)
+
     # ---------- calculs ----------
     def balance(self) -> float:
         return round(sum(m.amount if m.kind == "entree" else -m.amount for m in self.moves), 2)

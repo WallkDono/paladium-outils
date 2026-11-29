@@ -2,13 +2,20 @@
 from __future__ import annotations
 
 import datetime as dt
+import queue
+import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from .. import theme
+from .. import ocr, theme, winutil
 from ..inventory import fmt_price, parse_price
 from ..treasury import Treasury, shift_week, week_label, week_of
+from ..treasuryreader import Deduper, parse_text
+from .chunk_tracker import RegionSelector
 from .inventory_value import _style_tree
+
+ZONE_MSG = ("Trace un rectangle autour du chat (ou du menu de la banque de faction) là où s'affichent "
+            "les dépôts et retraits — Échap pour annuler")
 
 ID = "tresorerie"
 NAME = "Trésorerie de faction"
@@ -42,16 +49,23 @@ class TreasuryWindow(tk.Toplevel):
     def __init__(self, app):
         super().__init__(app.root)
         self.app = app
-        theme.style_window(self, "Trésorerie de faction")
-        self.geometry("720x620")
+        theme.style_window(self, "Trésorerie de faction", main=True)
+        self.geometry("740x720")
         self.minsize(620, 520)
         self.protocol("WM_DELETE_WINDOW", self.close)
         _style_tree()
         self.week = week_of(dt.date.today())
+        self.tcfg = app.config["treasury"]
+        self.reader_stop: threading.Event | None = None
+        self.reader_q: "queue.Queue[tuple]" = queue.Queue()
+        self.engine = None
         self._open_data()
         self._build()
         self.refresh()
         self.after(10_000, self._auto_refresh)
+        self.after(200, self._poll_reader)
+        if self.tcfg.get("auto") and self.tcfg.get("zone"):
+            self.after(500, self.start_reader)
 
     # ------------------------------------------------------------ données
     def _open_data(self):
@@ -90,6 +104,18 @@ class TreasuryWindow(tk.Toplevel):
         self.l_due = theme.label(due, "", bg=theme.PANEL)
         self.l_due.pack(side="left")
         theme.button(due, "Modifier", self.edit_due).pack(side="left", padx=8)
+
+        game = theme.panel(self)
+        game.pack(fill="x", padx=12, pady=6)
+        theme.label(game, "Lecture depuis le jeu", font=theme.FONT_B, bg=theme.PANEL).grid(row=0, column=0, sticky="w")
+        self.b_reader = theme.button(game, "Activer la lecture", self.toggle_reader, primary=True)
+        self.b_reader.grid(row=0, column=1, padx=6)
+        theme.button(game, "Choisir la zone…", self.pick_zone).grid(row=0, column=2, padx=6)
+        theme.button(game, "Tester (3 s)", self.test_reader).grid(row=0, column=3)
+        self.l_reader = theme.label(game, "", muted=True, font=theme.FONT_S, bg=theme.PANEL, wraplength=660,
+                                    justify="left")
+        self.l_reader.grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self._reader_info()
 
         self.tree = ttk.Treeview(self, columns=("membre", "total", "semaine", "reste"), show="headings", height=12)
         for col, txt, w, anchor in (("membre", "Membre", 200, "w"), ("total", "Total donné", 140, "e"),
@@ -179,10 +205,158 @@ class TreasuryWindow(tk.Toplevel):
     def members(self) -> list[str]:
         return sorted({r.name for r in self.t.table(self.week)}, key=str.lower)
 
+    # ------------------------------------------------------------ lecture en jeu
+    def _reader_info(self, extra: str = ""):
+        if not self.tcfg.get("zone"):
+            txt = "Choisis d'abord la zone du chat (ou du menu de la banque) où s'affichent les dépôts et retraits."
+        elif self.reader_stop is not None:
+            txt = "● Lecture active : chaque dépôt ou retrait affiché en jeu est ajouté automatiquement."
+        else:
+            txt = "Lecture coupée."
+        self.l_reader.configure(text=txt + (("\n" + extra) if extra else ""))
+        self.b_reader.configure(text="Couper la lecture" if self.reader_stop is not None else "Activer la lecture")
+
+    def pick_zone(self):
+        self.iconify()
+
+        def done(region):
+            self.deiconify()
+            if region:
+                self.tcfg["zone"] = region
+                self.app.config.save()
+            self._reader_info()
+
+        self.after(300, lambda: RegionSelector(self, done, ZONE_MSG))
+
+    def _engine(self):
+        if self.engine is None:
+            cfg = self.app.config
+            self.engine, err = ocr.make_engine(cfg["ocr_engine"], cfg["tesseract_path"])
+            if self.engine is None:
+                messagebox.showerror("Lecture", f"Lecture du texte impossible : {err}", parent=self)
+        return self.engine
+
+    def _read_zone(self, grabber):
+        from PIL import Image
+        img = grabber.grab(self.tcfg["zone"])
+        best_text, best = "", []
+        for f in ("ombre", "blanc"):
+            clean, _ = ocr.preprocess(img, f)
+            clean = clean.resize((clean.width * 2, clean.height * 2), Image.LANCZOS)
+            text = self.engine.read_text(clean)
+            moves = parse_text(text, self.app.config.player)
+            if len(moves) > len(best) or not best_text:
+                best_text, best = text, moves
+        return best_text, best, img
+
+    def toggle_reader(self):
+        if self.reader_stop is not None:
+            self.stop_reader()
+            self.tcfg["auto"] = False
+        else:
+            self.start_reader()
+        self.app.config.save()
+
+    def start_reader(self):
+        if self.reader_stop is not None or not self.tcfg.get("zone") or self._engine() is None:
+            self._reader_info()
+            return
+        self.tcfg["auto"] = True
+        stop = self.reader_stop = threading.Event()
+        dedup = Deduper(float(self.tcfg.get("hold_s", 90)))
+
+        def work():
+            g = ocr.Grabber()
+            try:
+                while not stop.is_set():
+                    if winutil.game_active():
+                        try:
+                            _, moves, _ = self._read_zone(g)
+                            for mv in dedup.new(moves):
+                                self.reader_q.put(("move", mv))
+                        except Exception as e:
+                            self.reader_q.put(("err", str(e)))
+                    stop.wait(1.0)
+            finally:
+                g.close()
+
+        threading.Thread(target=work, daemon=True).start()
+        self._reader_info()
+
+    def stop_reader(self):
+        if self.reader_stop is not None:
+            self.reader_stop.set()
+            self.reader_stop = None
+        self._reader_info()
+
+    def _poll_reader(self):
+        if not self.winfo_exists():
+            return
+        added = []
+        while True:
+            try:
+                kind, val = self.reader_q.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "err":
+                self._reader_info("⚠ " + val)
+                continue
+            mv = val
+            member = mv.member or (self.app.config.player if mv.kind == "entree" else "")
+            if not member and mv.kind == "entree":
+                continue
+            key = self.t.member_key(member) or member
+            if self.t.recent_similar(mv.kind, key, mv.amount):   # déjà saisi (par un coéquipier par ex.)
+                continue
+            self.t.add(mv.kind, mv.amount, key, "lu en jeu", dt.date.today())
+            added.append(f"{'+' if mv.kind == 'entree' else '−'} {money(mv.amount)} {key}")
+        if added:
+            self.refresh()
+            self._reader_info("Dernier ajout : " + " · ".join(added[-3:]) + dt.datetime.now().strftime("  (%H:%M)"))
+        self.after(500, self._poll_reader)
+
+    def test_reader(self):
+        if not self.tcfg.get("zone"):
+            self.pick_zone()
+            return
+        if self._engine() is None:
+            return
+        self._reader_info("Test dans 3 s : mets Paladium au premier plan avec le message de dépôt visible…")
+
+        def run():
+            from PIL import ImageTk
+            g = ocr.Grabber()
+            try:
+                text, moves, img = self._read_zone(g)
+            finally:
+                g.close()
+            win = tk.Toplevel(self)
+            theme.style_window(win, "Test de lecture de la trésorerie")
+            im = img.copy()
+            im.thumbnail((700, 300))
+            win._ph = ImageTk.PhotoImage(im)
+            tk.Label(win, image=win._ph, bg=theme.PANEL).pack(padx=10, pady=10)
+            t = tk.Text(win, height=8, width=80, bg=theme.PANEL, fg=theme.FG, font=theme.MONO, relief="flat")
+            t.insert("1.0", text.strip() or "(aucun texte lu)")
+            t.pack(padx=10)
+            if moves:
+                msg = "✔ " + " · ".join(f"{'Entrée' if m.kind == 'entree' else 'Sortie'} {money(m.amount)} "
+                                         f"{m.member or '(toi)'}" for m in moves) + "  (test : rien n'est enregistré)"
+                theme.label(win, msg, fg=theme.GOOD, font=theme.FONT_B, wraplength=680,
+                            justify="left").pack(anchor="w", padx=10, pady=8)
+            else:
+                theme.label(win, "✘ Aucun dépôt ou retrait reconnu. Envoie-moi une capture de cette fenêtre pour que "
+                                 "j'adapte la lecture au message de Paladium.", fg=theme.BAD, wraplength=680,
+                            justify="left").pack(anchor="w", padx=10, pady=8)
+            self._reader_info()
+
+        self.after(3000, run)
+
     def shutdown(self):
-        pass
+        self.stop_reader()
 
     def close(self):
+        self.shutdown()
         self.destroy()
 
 

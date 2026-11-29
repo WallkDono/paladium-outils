@@ -47,7 +47,7 @@ class InventoryWindow(tk.Toplevel):
     def __init__(self, app):
         super().__init__(app.root)
         self.app = app
-        theme.style_window(self, "Valeur d'inventaire")
+        theme.style_window(self, "Valeur d'inventaire", main=True)
         self.geometry("700x660")
         self.minsize(560, 520)
         self.protocol("WM_DELETE_WINDOW", self.close)

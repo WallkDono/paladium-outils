@@ -18,10 +18,18 @@ FONT_S = ("Segoe UI", 9)
 MONO = ("Consolas", 9)
 
 
-def style_window(w: tk.Misc, title: str | None = None) -> None:
+def style_window(w: tk.Misc, title: str | None = None, main: bool = False) -> None:
+    """`main=True` pour la fenêtre principale d'un module. Toutes les autres fenêtres (réglages,
+    historique…) restent rattachées à leur fenêtre parente : pas d'entrée en plus dans la barre des
+    tâches, elles restent devant et se ferment avec elle."""
     w.configure(bg=BG)
     if title and hasattr(w, "title"):
         w.title(title)
+    if not main and isinstance(w, tk.Toplevel) and w.master is not None:
+        try:
+            w.transient(w.master.winfo_toplevel())
+        except tk.TclError:
+            pass
 
 
 def button(parent, text, command, primary=False, width=None, **kw) -> tk.Button:

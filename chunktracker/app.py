@@ -187,6 +187,8 @@ class App:
                 win.reload_data()
 
     def open_module(self, mod):
+        """Une seule fenêtre à la fois : le module prend la place du menu, et le menu revient
+        quand on ferme le module."""
         win = self.open_windows.get(mod.ID)
         if win is not None and win.winfo_exists():
             win.deiconify()
@@ -197,8 +199,23 @@ class App:
         except Exception as e:  # un module en panne ne doit pas faire tomber le menu
             messagebox.showerror(APP_NAME, f"Impossible d'ouvrir « {mod.NAME} » :\n{e}")
             return
-        if win is not None:
-            self.open_windows[mod.ID] = win
+        if win is None:
+            return
+        self.open_windows[mod.ID] = win
+        try:
+            win.geometry(f"+{self.root.winfo_x()}+{self.root.winfo_y()}")
+        except tk.TclError:
+            pass
+        self.root.withdraw()
+
+        def closed(e, mid=mod.ID):
+            if e.widget is win:
+                self.open_windows.pop(mid, None)
+                if not any(w.winfo_exists() for w in self.open_windows.values()):
+                    self.root.deiconify()
+                    self.root.lift()
+
+        win.bind("<Destroy>", closed, add="+")
 
     def quit(self):
         for win in list(self.open_windows.values()):

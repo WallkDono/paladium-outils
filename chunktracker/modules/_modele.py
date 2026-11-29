@@ -14,6 +14,6 @@ READY = True
 def open(app):  # noqa: A001
     """`app` donne accès à app.root (fenêtre du menu) et app.config (réglages partagés)."""
     win = tk.Toplevel(app.root)
-    theme.style_window(win, NAME)
+    theme.style_window(win, NAME, main=True)
     theme.label(win, "Bonjour !", font=theme.FONT_T).pack(padx=30, pady=30)
     return win

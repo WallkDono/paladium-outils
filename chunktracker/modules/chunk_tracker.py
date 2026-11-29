@@ -486,7 +486,7 @@ class TrackerWindow(tk.Toplevel):
         super().__init__(app.root)
         self.app = app
         cfg = app.config
-        theme.style_window(self, "Traqueur de chunks")
+        theme.style_window(self, "Traqueur de chunks", main=True)
         self.minsize(520, 520)
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.store = ChunkStore(cfg.data_dir, cfg["server"], cfg["world"], cfg.player)

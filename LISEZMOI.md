@@ -6,7 +6,7 @@ Petite application Windows. Au lancement, un **menu principal** liste les outils
 - **Valeur d'inventaire** : calcule ce que vaut un coffre ou ton inventaire aux **prix de l'admin shop**.
 - **Trésorerie de faction** : entrées et sorties d'argent, ce que chaque membre a donné (total et par semaine) et ce qu'il lui reste à donner.
 
-D'autres modules pourront être ajoutés ensuite.
+D'autres modules pourront être ajoutés ensuite. Une seule fenêtre à la fois : l'outil ouvert prend la place du menu, et le menu revient quand tu le fermes. Les petites fenêtres (réglages, historique…) restent attachées à l'outil.
 
 ## Jouer en équipe : données communes
 
@@ -154,6 +154,7 @@ Partagée avec toute l'équipe comme le reste (synchro en ligne ou dossier parta
 - **Montant dû par semaine** : bouton **« Modifier »** à côté de la semaine affichée. Ce montant vaut pour **chaque membre**. L'app propose de le recopier sur les semaines suivantes.
 - Le tableau : **Membre | Total donné | Donné cette semaine | Reste à donner**. Les semaines vont du lundi au dimanche ; ◀ ▶ pour changer de semaine.
 - **Reste à donner** = tous les montants dus depuis la semaine d'arrivée du membre jusqu'à la semaine affichée, moins tout ce qu'il a donné jusque-là (un don en avance compte pour les semaines suivantes). Change la date d'arrivée dans **« Membres… »**.
+- **Lecture depuis le jeu** : « Choisir la zone… » autour du chat (ou du menu de la banque de faction), puis « Activer la lecture ». Chaque message de dépôt ou de retrait affiché en jeu (« Pseudo a déposé 1 500$… », « Vous avez retiré… ») est ajouté tout seul, avec la note « lu en jeu ». Une même ligne qui reste affichée n'est comptée qu'une fois, et si deux joueurs de l'équipe lisent le même message, il n'est enregistré qu'une fois. « Tester (3 s) » montre ce que l'app lit.
 - **Historique** (avec suppression d'une ligne erronée), **Détail par semaine** (8 dernières semaines) et **Exporter (CSV)** pour Excel.
 
 ## Ajouter un module plus tard
