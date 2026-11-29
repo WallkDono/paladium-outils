@@ -45,3 +45,20 @@ def test_shared_and_delete_propagates():
         b.delete(mid)
         a.refresh()
         assert a.balance() == 0 and a.moves == []
+
+
+def test_faction_upgrade_withdrawals_not_counted():
+    with tempfile.TemporaryDirectory() as d:
+        t = Treasury(Path(d), "Mathis")
+        t.set_due(W2, 1000)
+        t.add("entree", 3000, "Bob", day=dt.date(2026, 11, 24))
+        t.add("sortie", 2000, "Bob", day=dt.date(2026, 11, 24))
+        mid = t.add("sortie", 500, "Bob", day=dt.date(2026, 11, 25))
+        r = {r.name: r for r in t.table(W2)}["Bob"]
+        assert (r.deposited, r.withdrawn, r.total, r.week_out, r.remaining) == (3000, 2500, 500, 2500, 500)
+        t.set_comment(mid, "Amélioration faction")
+        t.add("sortie", 1000, "Bob", day=dt.date(2026, 11, 25), comment="amelioration  FACTION")
+        r = {r.name: r for r in t.table(W2)}["Bob"]
+        assert (r.withdrawn, r.total, r.week_out, r.remaining) == (2000, 1000, 2000, 0)
+        assert t.balance() == -500                          # le solde compte bien tout
+        assert "Amélioration faction" in t.comments()

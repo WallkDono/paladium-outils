@@ -151,9 +151,11 @@ class TreasuryWindow(tk.Toplevel):
             ("retire", "Retiré", 100, "e"), ("net", "Net", 95, "e")), 7)
         # 3) les mouvements de la semaine, ligne par ligne
         self.lines = section(2, 0, "Ajouts et retraits de la semaine, ligne par ligne", (
-            ("date", "Date", 90, "w"), ("membre", "Membre", 150, "w"), ("ajout", "Ajout", 120, "e"),
-            ("retrait", "Retrait", 120, "e"), ("note", "Note", 220, "w"), ("par", "Saisi par", 100, "w")), 8,
-            colspan=2)
+            ("date", "Date", 85, "w"), ("membre", "Membre", 130, "w"), ("ajout", "Ajout", 110, "e"),
+            ("retrait", "Retrait", 110, "e"), ("comment", "Commentaire", 170, "w"), ("note", "Note", 150, "w"),
+            ("par", "Saisi par", 90, "w")), 8, colspan=2)
+        self.lines.tag_configure("faction", foreground=theme.ACCENT)
+        self.lines.bind("<Double-1>", self._edit_comment)
 
         act = tk.Frame(self, bg=theme.BG)
         act.pack(fill="x", padx=12, pady=4)
@@ -168,7 +170,7 @@ class TreasuryWindow(tk.Toplevel):
         theme.button(act, "Exporter (CSV)", self.export).grid(row=1, column=2, sticky="ew", padx=6, pady=3)
         for i in range(3):
             act.columnconfigure(i, weight=1)
-        theme.label(self, "Double-clic sur un membre pour ajouter un don. « Reste à donner » = montants dus depuis "
+        theme.label(self, "Double-clic sur un membre pour ajouter un don, sur une ligne pour choisir son commentaire. « Reste à donner » = montants dus depuis "
                           "son arrivée jusqu'à la semaine affichée, moins ce qu'il a déposé et plus ce qu'il a retiré.",
                     muted=True, font=theme.FONT_S, wraplength=900, justify="left").pack(anchor="w", padx=12,
                                                                                        pady=(2, 10))
@@ -195,14 +197,20 @@ class TreasuryWindow(tk.Toplevel):
         week_moves = [m for m in self.t.moves if m.week == self.week]
         for m in sorted(week_moves, key=lambda m: (m.day, m.at), reverse=True):
             d = dt.date.fromisoformat(m.day).strftime("%d/%m/%Y")
-            self.lines.insert("", "end", tags=(m.kind,), values=(
+            self.lines.insert("", "end", iid=m.id, tags=("faction" if m.for_faction else m.kind,), values=(
                 d, m.member or "–", money(m.amount) if m.kind == "entree" else "",
-                ("− " + money(m.amount)) if m.kind == "sortie" else "", m.note, m.by))
+                ("− " + money(m.amount)) if m.kind == "sortie" else "", m.comment, m.note, m.by))
         if not week_moves:
-            self.lines.insert("", "end", values=("", "Aucun mouvement cette semaine", "", "", "", ""))
+            self.lines.insert("", "end", values=("", "Aucun mouvement cette semaine", "", "", "", "", ""))
         for w in self.winfo_children():
             if isinstance(w, tk.Toplevel) and hasattr(w, "refresh"):
                 w.refresh()
+
+    def _edit_comment(self, e):
+        mid = self.lines.identify_row(e.y)
+        move = next((m for m in self.t.moves if m.id == mid), None)
+        if move is not None:
+            CommentDialog(self, move)
 
     def go(self, n):
         self.week = shift_week(self.week, n)
@@ -427,6 +435,10 @@ class MoveDialog(tk.Toplevel):
         theme.label(p, "Motif / note" if kind == "sortie" else "Note (optionnel)", bg=theme.PANEL
                     ).grid(row=3, column=0, sticky="w", pady=3)
         theme.entry(p, self.v_note, 30).grid(row=3, column=1, sticky="w")
+        self.v_comment = tk.StringVar()
+        theme.label(p, "Commentaire", bg=theme.PANEL).grid(row=4, column=0, sticky="w", pady=3)
+        ttk.Combobox(p, textvariable=self.v_comment, values=owner.t.comments(), width=28).grid(row=4, column=1,
+                                                                                             sticky="w")
         bar = tk.Frame(self, bg=theme.BG)
         bar.pack(fill="x", padx=12, pady=(0, 12))
         theme.button(bar, "Enregistrer", self.ok, primary=True).pack(side="right")
@@ -446,10 +458,41 @@ class MoveDialog(tk.Toplevel):
         member = self.v_member.get().strip()
         known = self.owner.t.member_key(member)
         try:
-            self.owner.t.add(self.kind, amount, known or member, self.v_note.get(), day)
+            self.owner.t.add(self.kind, amount, known or member, self.v_note.get(), day, self.v_comment.get())
         except ValueError as e:
             messagebox.showerror("Saisie", str(e), parent=self)
             return
+        self.owner.refresh()
+        self.destroy()
+
+
+class CommentDialog(tk.Toplevel):
+    """Choisir le commentaire d'une ligne (liste déroulante, on peut aussi en taper un nouveau)."""
+
+    def __init__(self, owner: "TreasuryWindow", move):
+        super().__init__(owner)
+        self.owner, self.move = owner, move
+        theme.style_window(self, "Commentaire")
+        p = theme.panel(self)
+        p.pack(fill="both", expand=True, padx=12, pady=12)
+        sign = "+" if move.kind == "entree" else "−"
+        theme.label(p, f"{dt.date.fromisoformat(move.day).strftime('%d/%m/%Y')}  ·  {move.member or '–'}  ·  "
+                       f"{sign} {money(move.amount)}", font=theme.FONT_B, bg=theme.PANEL).pack(anchor="w")
+        self.v = tk.StringVar(value=move.comment)
+        cb = ttk.Combobox(p, textvariable=self.v, values=owner.t.comments(), width=32)
+        cb.pack(anchor="w", pady=8)
+        theme.label(p, "« Amélioration faction » sur un retrait : il n'est pas compté contre le membre "
+                       "(ni dans « Cette semaine », ni dans le récap total).", muted=True, font=theme.FONT_S,
+                    bg=theme.PANEL, wraplength=320, justify="left").pack(anchor="w")
+        bar = tk.Frame(self, bg=theme.BG)
+        bar.pack(fill="x", padx=12, pady=(0, 12))
+        theme.button(bar, "Enregistrer", self.ok, primary=True).pack(side="right")
+        theme.button(bar, "Annuler", self.destroy).pack(side="right", padx=6)
+        self.bind("<Return>", lambda e: self.ok())
+        cb.focus_set()
+
+    def ok(self):
+        self.owner.t.set_comment(self.move.id, self.v.get())
         self.owner.refresh()
         self.destroy()
 

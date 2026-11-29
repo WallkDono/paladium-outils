@@ -43,6 +43,17 @@ def weeks_between(first: str, last: str) -> list[str]:
     return out
 
 
+FACTION_COMMENT = "Amélioration faction"
+DEFAULT_COMMENTS = [FACTION_COMMENT]
+
+
+def is_faction_comment(comment: str) -> bool:
+    import unicodedata
+    c = unicodedata.normalize("NFD", comment or "")
+    c = "".join(ch for ch in c if unicodedata.category(ch) != "Mn").lower().split()
+    return c == ["amelioration", "faction"]
+
+
 def norm_member(name: str) -> str:
     return " ".join((name or "").split())
 
@@ -57,6 +68,12 @@ class Move:
     note: str
     by: str            # joueur qui l'a saisi
     at: float
+    comment: str = ""  # commentaire choisi dans la liste (ex. « Amélioration faction »)
+
+    @property
+    def for_faction(self) -> bool:
+        """Retrait fait pour la faction : il ne compte pas contre le membre qui l'a fait."""
+        return self.kind == "sortie" and is_faction_comment(self.comment)
 
     @property
     def week(self) -> str:
@@ -108,7 +125,8 @@ class Treasury:
                     members[n] = e
         self.moves = sorted(
             (Move(id=k, kind=m["kind"], amount=float(m["amount"]), day=m["day"], member=m.get("member", ""),
-                  note=m.get("note", ""), by=m.get("by", ""), at=m.get("at", 0))
+                  note=m.get("note", ""), by=m.get("by", ""), at=m.get("at", 0),
+                  comment=m.get("comment", ""))
              for k, m in moves.items() if not m.get("del")),
             key=lambda m: (m.day, m.at))
         # historique de la banque déjà importé (lignes supprimées comprises, pour ne pas les réimporter),
@@ -133,7 +151,7 @@ class Treasury:
 
     # ---------- saisie ----------
     def add(self, kind: str, amount: float, member: str = "", note: str = "",
-            day: Optional[dt.date] = None) -> str:
+            day: Optional[dt.date] = None, comment: str = "") -> str:
         if kind not in ("entree", "sortie"):
             raise ValueError(kind)
         if amount <= 0:
@@ -144,7 +162,8 @@ class Treasury:
         mid = uuid.uuid4().hex[:12]
         self.mine["moves"][mid] = {"kind": kind, "amount": round(float(amount), 2),
                                    "day": (day or dt.date.today()).isoformat(), "member": member,
-                                   "note": note.strip(), "by": self.player, "at": time.time()}
+                                   "note": note.strip(), "by": self.player, "at": time.time(),
+                                   "comment": (comment or "").strip()}
         if member and self.member_key(member) is None:
             self._set_member(member, week_of(day or dt.date.today()))
         self.save()
@@ -156,6 +175,19 @@ class Treasury:
             return
         self.mine["moves"][move_id] = {**cur, "at": time.time(), "del": True}
         self.save()
+
+    def set_comment(self, move_id: str, comment: str):
+        cur = self._raw.get(move_id)
+        if cur is None or cur.get("del"):
+            return
+        self.mine["moves"][move_id] = {**cur, "comment": (comment or "").strip(), "at": time.time()}
+        self.save()
+
+    def comments(self) -> list[str]:
+        """Liste déroulante : commentaires par défaut + ceux déjà utilisés par l'équipe."""
+        used = {m.comment for m in self.moves if m.comment}
+        extra = sorted((c for c in used if not any(c.lower() == d.lower() for d in DEFAULT_COMMENTS)), key=str.lower)
+        return [""] + DEFAULT_COMMENTS + extra
 
     def set_due(self, week: str, amount: Optional[float]):
         """Montant que chaque membre doit donner pour cette semaine (None = rien de dû)."""
@@ -231,7 +263,8 @@ class Treasury:
         for name, since in names.items():
             low = name.lower()
             # ses retraits sont déduits de ce qu'il a donné (choix de Mathis, 29/11/2026)
-            own = [m for m in self.moves if m.member.lower() == low]
+            # les retraits « Amélioration faction » ne comptent pas contre le membre
+            own = [m for m in self.moves if m.member.lower() == low and not m.for_faction]
             gifts = [m for m in own if m.kind == "entree"]
             since = since or (gifts[0].week if gifts else week)
             due = sum(self.dues.get(w, 0.0) for w in weeks_between(since, week)) if since <= week else 0.0
@@ -257,7 +290,7 @@ class Treasury:
         weeks = sorted({m.week for m in self.moves if m.kind == "entree"} | set(self.dues))
         mat: dict[str, dict[str, float]] = {}
         for m in self.moves:
-            if m.kind == "entree" or self.member_key(m.member):
+            if not m.for_faction and (m.kind == "entree" or self.member_key(m.member)):
                 key = self.member_key(m.member) or m.member
                 row = mat.setdefault(key, {})
                 row[m.week] = round(row.get(m.week, 0.0) + (m.amount if m.kind == "entree" else -m.amount), 2)
@@ -273,8 +306,8 @@ class Treasury:
         for r in self.table(week):
             lines.append(f"{r.name};{fmt_price(r.deposited)};{fmt_price(r.week_out)};{fmt_price(r.week_in)};"
                          f"{fmt_price(r.remaining)}")
-        lines += ["", "Date;Type;Membre;Montant;Note;Saisi par"]
+        lines += ["", "Date;Type;Membre;Montant;Note;Commentaire;Saisi par"]
         for m in self.moves:
             lines.append(f"{m.day};{'Entrée' if m.kind == 'entree' else 'Sortie'};{m.member};"
-                         f"{'' if m.kind == 'entree' else '-'}{fmt_price(m.amount)};{m.note.replace(';', ',')};{m.by}")
+                         f"{'' if m.kind == 'entree' else '-'}{fmt_price(m.amount)};{m.note.replace(';', ',')};{m.comment.replace(';', ',')};{m.by}")
         Path(out).write_text("\n".join(lines), encoding="utf-8-sig")
