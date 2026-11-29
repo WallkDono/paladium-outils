@@ -114,9 +114,10 @@ class TreasuryWindow(tk.Toplevel):
         self.b_reader.grid(row=0, column=1, padx=6)
         theme.button(game, "Choisir la zone…", self.pick_zone).grid(row=0, column=2, padx=6)
         theme.button(game, "Tester (3 s)", self.test_reader).grid(row=0, column=3)
-        self.l_reader = theme.label(game, "", muted=True, font=theme.FONT_S, bg=theme.PANEL, wraplength=660,
+        theme.button(game, "Réimporter la banque", self.reimport).grid(row=0, column=4, padx=6)
+        self.l_reader = theme.label(game, "", muted=True, font=theme.FONT_S, bg=theme.PANEL, wraplength=880,
                                     justify="left")
-        self.l_reader.grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self.l_reader.grid(row=1, column=0, columnspan=5, sticky="w", pady=(4, 0))
         self._reader_info()
 
         body = tk.Frame(self, bg=theme.BG)
@@ -315,12 +316,19 @@ class TreasuryWindow(tk.Toplevel):
             prev = None
             try:
                 while not stop.is_set():
-                    if winutil.game_active():
+                    if not winutil.game_active():
+                        self.reader_q.put(("idle", "en attente : Paladium n'est pas au premier plan"))
+                        prev = None
+                    else:
                         try:
                             _, rows, _ = self._read_zone(g)
                             # même lecture deux fois de suite = fiable (pas pendant un défilement)
-                            if rows and rows == prev:
+                            if not rows:
+                                self.reader_q.put(("idle", "aucune ligne lue (banque fermée ou zone mal placée ?)"))
+                            elif rows == prev:
                                 self.reader_q.put(("rows", rows))
+                            else:
+                                self.reader_q.put(("idle", f"{len(rows)} ligne(s) lue(s), vérification…"))
                             prev = rows
                         except Exception as e:
                             self.reader_q.put(("err", str(e)))
@@ -340,31 +348,53 @@ class TreasuryWindow(tk.Toplevel):
     def _poll_reader(self):
         if not self.winfo_exists():
             return
-        last = None
+        rows, status = None, None
         while True:
             try:
-                last = self.reader_q.get_nowait()
+                kind, val = self.reader_q.get_nowait()
             except queue.Empty:
                 break
-            if last[0] == "err":
-                self._reader_info("⚠ " + last[1])
-                last = None
-        if last is not None:
-            self._import(last[1])
+            if kind == "rows":
+                rows = val
+            elif kind == "err":
+                status = "⚠ " + val
+            else:
+                status = val
+        if rows is not None:
+            status = self._import(rows)
+        if status is not None and self.reader_stop is not None:
+            self._reader_info(f"Dernière lecture à {dt.datetime.now():%H:%M:%S} : {status}"
+                              + (f"\n{self._last_added}" if getattr(self, "_last_added", "") else ""))
         self.after(500, self._poll_reader)
 
-    def _import(self, rows):
+    def _import(self, rows) -> str:
         self.t.refresh()   # récupère d'abord ce que les coéquipiers ont déjà importé
         res = new_rows(self.t.bank_known, rows)
         if res is None:
-            self._reader_info("Ces lignes ne se raccordent pas à l'historique déjà connu : fais défiler la liste "
-                              "jusqu'à voir des lignes déjà importées, puis remonte doucement.")
-            return
+            return (f"{len(rows)} ligne(s) lue(s), mais elles ne se raccordent pas à l'historique déjà importé. "
+                    "Fais défiler la liste jusqu'à revoir des lignes déjà importées, ou clique sur "
+                    "« Réimporter la banque ».")
         top, older = res
         n = self.t.import_bank(top, older)
         if n:
             self.refresh()
-            self._reader_info(f"{n} ligne(s) ajoutée(s) depuis la banque" + dt.datetime.now().strftime(" à %H:%M"))
+            self._last_added = f"{n} ligne(s) ajoutée(s) à {dt.datetime.now():%H:%M}"
+            return f"{n} nouvelle(s) ligne(s) ajoutée(s)"
+        return f"{len(rows)} ligne(s) lue(s), déjà toutes importées"
+
+    def reimport(self):
+        if not messagebox.askyesno(
+                "Réimporter la banque", "Oublier les lignes déjà importées depuis la banque et les relire ?\n\n"
+                "Les lignes de la banque seront retirées de la trésorerie (pour toute l'équipe), puis relues "
+                "dès que tu ouvres la banque en jeu. Les commentaires déjà mis sont gardés. Les entrées et "
+                "sorties saisies à la main ne bougent pas.", parent=self):
+            return
+        self.t.reset_bank()
+        self._last_added = ""
+        self.refresh()
+        if self.reader_stop is None:
+            self.start_reader()
+        self._reader_info("Ouvre la banque en jeu : les lignes visibles vont être réimportées.")
 
     def test_reader(self):
         if not self.tcfg.get("zone"):

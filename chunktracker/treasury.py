@@ -132,7 +132,8 @@ class Treasury:
         # historique de la banque déjà importé (lignes supprimées comprises, pour ne pas les réimporter),
         # du plus récent au plus ancien
         self._raw = moves
-        bank = sorted((m for m in moves.values() if "bank_seq" in m), key=lambda m: -m["bank_seq"])
+        bank = sorted((m for m in moves.values() if "bank_seq" in m and not m.get("bank_reset")),
+                      key=lambda m: -m["bank_seq"])
         self.bank_known = [(m.get("member", "").lower(), m["day"],
                             float(m["amount"]) if m["kind"] == "entree" else -float(m["amount"])) for m in bank]
         self.bank_seq = (bank[-1]["bank_seq"], bank[0]["bank_seq"]) if bank else (0, 0)
@@ -176,6 +177,15 @@ class Treasury:
         self.mine["moves"][move_id] = {**cur, "at": time.time(), "del": True}
         self.save()
 
+    def reset_bank(self):
+        """Oublie les lignes importées depuis la banque (pour les relire). Elles sont marquées supprimées
+        et ne servent plus de repère ; les lignes relues reprennent leurs commentaires."""
+        now = time.time()
+        for mid, m in self._raw.items():
+            if "bank_seq" in m and not m.get("bank_reset"):
+                self.mine["moves"][mid] = {**m, "at": now, "del": True, "bank_reset": True}
+        self.save()
+
     def set_comment(self, move_id: str, comment: str):
         cur = self._raw.get(move_id)
         if cur is None or cur.get("del"):
@@ -207,6 +217,12 @@ class Treasury:
         self._set_member(name, self.members.get(name, {}).get("since", week_of(dt.date.today())), delete=True)
         self.save()
 
+    def similar_member(self, name: str) -> Optional[str]:
+        """Membre connu dont le pseudo ne diffère que d'une lettre mal lue (OCR)."""
+        from .treasuryreader import similar_name
+        hits = [n for n in self.members if similar_name(n, norm_member(name))]
+        return hits[0] if len(hits) == 1 else None
+
     def member_key(self, name: str) -> Optional[str]:
         low = norm_member(name).lower()
         return next((n for n in self.members if n.lower() == low), None)
@@ -216,6 +232,11 @@ class Treasury:
         `top` : nouvelles lignes au-dessus de l'historique connu ; `older` : lignes plus anciennes.
         Les identifiants ne dépendent que du contenu et de la position : deux joueurs qui importent
         les mêmes lignes produisent les mêmes mouvements (pas de doublon après synchro)."""
+        self._comments_by_key: dict = {}
+        for m in sorted(self._raw.values(), key=lambda m: -m.get("bank_seq", 0)):
+            if m.get("bank_reset") and m.get("comment"):
+                amt = float(m["amount"]) if m["kind"] == "entree" else -float(m["amount"])
+                self._comments_by_key.setdefault((m.get("member", "").lower(), m["day"], amt), []).append(m["comment"])
         lo, hi = self.bank_seq
         if not self.bank_known:
             lo, hi = 1, 0
@@ -224,11 +245,16 @@ class Treasury:
         now = time.time()
         for seq, r in rows:
             kind = "entree" if r.amount > 0 else "sortie"
-            name = self.member_key(r.person) or norm_member(r.person)
+            name = self.member_key(r.person) or self.similar_member(r.person) or norm_member(r.person)
             mid = "b" + hashlib.sha1(f"{seq}|{name.lower()}|{r.day}|{r.amount}".encode()).hexdigest()[:11]
+            old = self._raw.get(mid) or {}
             self.mine["moves"][mid] = {"kind": kind, "amount": round(abs(r.amount), 2), "day": r.day,
                                        "member": name, "note": "banque de faction", "by": self.player,
-                                       "at": now, "bank_seq": seq}
+                                       "at": now, "bank_seq": seq, "comment": old.get("comment", "")}
+            if not old.get("comment"):   # garde le commentaire d'une ligne identique déjà importée avant
+                same = self._comments_by_key.get((name.lower(), r.day, r.amount))
+                if same:
+                    self.mine["moves"][mid]["comment"] = same.pop(0)
             # toute personne vue dans la banque devient membre (dépôt ou retrait), arrivée = sa plus
             # ancienne ligne connue
             wk = week_of(dt.date.fromisoformat(r.day))

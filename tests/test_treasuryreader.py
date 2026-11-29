@@ -68,3 +68,22 @@ def test_bank_people_become_members():
         assert set(t.members) == {"Retireur", "Donneur"}
         assert t.members["Donneur"]["since"] == "2026-11-16"
         assert {r.name for r in t.table("2026-11-23")} == {"Retireur", "Donneur"}
+
+
+def test_ocr_tolerance_and_reimport():
+    known = [R("TirixL2L", 1).key, R("Wallkdono", 2).key, R("Wallkdono", 3).key, R("Bob", 4).key]
+    seen = [R("Neuf", 9), R("TirixL2b", 1), R("WaIlkdono", 2), R("Wallkdono", 3)]
+    assert align(known, [r.key for r in seen]) == -1
+    assert align(known, [R("x", 7).key, R("y", 8).key]) is None
+    with tempfile.TemporaryDirectory() as d:
+        t = Treasury(Path(d), "Mathis")
+        t.import_bank([R("TirixL2L", 100), R("Bob", -50)], [])
+        t.import_bank([R("TirixL2b", 30)], [])                  # pseudo mal lu -> membre existant
+        assert set(t.members) == {"TirixL2L", "Bob"}
+        mid = next(m.id for m in t.moves if m.amount == 50)
+        t.set_comment(mid, "Amélioration faction")
+        t.reset_bank()
+        assert t.moves == [] and t.bank_known == []
+        top, older = new_rows(t.bank_known, [R("TirixL2L", 30), R("TirixL2L", 100), R("Bob", -50)])
+        assert t.import_bank(top, older) == 3 and len(t.moves) == 3
+        assert next(m for m in t.moves if m.amount == 50).comment == "Amélioration faction"

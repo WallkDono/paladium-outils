@@ -14,6 +14,7 @@ import datetime as dt
 import re
 import unicodedata
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from typing import Optional
 
 
@@ -95,10 +96,20 @@ def preprocess_bank(img):
     return out.resize((out.width * 3, out.height * 3), Image.LANCZOS)
 
 
+def similar_name(a: str, b: str) -> bool:
+    """Pseudos égaux, ou presque (une lettre mal lue par l'OCR : « TirixL2b » pour « TirixL2L »)."""
+    a, b = a.lower(), b.lower()
+    return a == b or (abs(len(a) - len(b)) <= 1 and SequenceMatcher(None, a, b).ratio() >= 0.8)
+
+
+def same_row(a: tuple, b: tuple) -> bool:
+    return a[1] == b[1] and abs(a[2] - b[2]) < 0.005 and similar_name(a[0], b[0])
+
+
 def align(known: list[tuple], seen: list[tuple]) -> Optional[int]:
-    """Décalage s tel que seen[j] == known[j + s] sur toute la partie commune (au moins 2 lignes,
-    ou toutes si moins). Les deux listes vont de la plus récente à la plus ancienne.
-    s < 0 : les -s premières lignes vues sont nouvelles (au-dessus de l'historique connu)."""
+    """Décalage s tel que seen[j] correspond à known[j + s] sur la partie commune. Les deux listes
+    vont de la plus récente à la plus ancienne. s < 0 : les -s premières lignes vues sont nouvelles.
+    Tolère une ligne mal lue sur 4 (au moins 2 lignes identiques, et toutes si moins de 3 en commun)."""
     if not known or not seen:
         return None
     best = None
@@ -106,10 +117,13 @@ def align(known: list[tuple], seen: list[tuple]) -> Optional[int]:
         pairs = [(j, j + s) for j in range(len(seen)) if 0 <= j + s < len(known)]
         if len(pairs) < min(2, len(seen), len(known)):
             continue
-        if all(seen[j] == known[k] for j, k in pairs):
-            score = (len(pairs), -abs(s))
-            if best is None or score > best[0]:
-                best = (score, s)
+        ok = sum(same_row(seen[j], known[k]) for j, k in pairs)
+        bad = len(pairs) - ok
+        if bad > (0 if len(pairs) < 3 else len(pairs) // 4) or ok < min(2, len(pairs)):
+            continue
+        score = (ok, -bad, -abs(s))
+        if best is None or score > best[0]:
+            best = (score, s)
     return None if best is None else best[1]
 
 
