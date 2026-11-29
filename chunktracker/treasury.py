@@ -72,6 +72,8 @@ class MemberRow:
     given_until: float  # total donné jusqu'à la semaine affichée (incluse)
     deposited: float = 0.0   # total déposé (sans les retraits)
     withdrawn: float = 0.0   # total retiré par ce membre
+    week_in: float = 0.0     # déposé pendant la semaine affichée
+    week_out: float = 0.0    # retiré pendant la semaine affichée
 
     @property
     def remaining(self) -> float:
@@ -244,7 +246,9 @@ class Treasury:
                 due=round(due, 2),
                 given_until=net(m for m in own if m.week <= week),
                 deposited=round(sum(m.amount for m in own if m.kind == "entree"), 2),
-                withdrawn=round(sum(m.amount for m in own if m.kind == "sortie"), 2)))
+                withdrawn=round(sum(m.amount for m in own if m.kind == "sortie"), 2),
+                week_in=round(sum(m.amount for m in own if m.kind == "entree" and m.week == week), 2),
+                week_out=round(sum(m.amount for m in own if m.kind == "sortie" and m.week == week), 2)))
         rows.sort(key=lambda r: (-r.remaining, r.name.lower()))
         return rows
 
@@ -265,9 +269,9 @@ class Treasury:
         from .inventory import fmt_price
         lines = [f"Trésorerie — {week_label(week)};;;", f"Solde de la faction;{fmt_price(self.balance())};;",
                  f"Montant dû cette semaine;{fmt_price(self.due_for(week))};;", "",
-                 "Membre;Déposé;Retiré;Donné cette semaine;Reste à donner"]
+                 "Membre;Total déposé;Retiré cette semaine;Donné cette semaine;Reste à donner"]
         for r in self.table(week):
-            lines.append(f"{r.name};{fmt_price(r.deposited)};{fmt_price(r.withdrawn)};{fmt_price(r.week)};"
+            lines.append(f"{r.name};{fmt_price(r.deposited)};{fmt_price(r.week_out)};{fmt_price(r.week_in)};"
                          f"{fmt_price(r.remaining)}")
         lines += ["", "Date;Type;Membre;Montant;Note;Saisi par"]
         for m in self.moves:

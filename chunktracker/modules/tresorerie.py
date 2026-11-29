@@ -122,7 +122,7 @@ class TreasuryWindow(tk.Toplevel):
         self.tree = ttk.Treeview(self, columns=("membre", "depose", "retire", "semaine", "reste"), show="headings",
                                  height=12)
         for col, txt, w, anchor in (("membre", "Membre", 160, "w"), ("depose", "Total déposé", 120, "e"),
-                                    ("retire", "Total retiré", 120, "e"),
+                                    ("retire", "Retiré cette semaine", 140, "e"),
                                     ("semaine", "Donné cette semaine", 150, "e"),
                                     ("reste", "Reste à donner", 130, "e")):
             self.tree.heading(col, text=txt)
@@ -161,8 +161,8 @@ class TreasuryWindow(tk.Toplevel):
         self.l_due.configure(text=f"Montant dû par membre cette semaine : {money(self.t.due_for(self.week))}")
         self.tree.delete(*self.tree.get_children())
         for r in self.t.table(self.week):
-            self.tree.insert("", "end", iid=r.name, values=(r.name, money(r.deposited), ("− " + money(r.withdrawn)) if r.withdrawn else "–",
-                                                        money(r.week), money(r.remaining)),
+            self.tree.insert("", "end", iid=r.name, values=(r.name, money(r.deposited), ("− " + money(r.week_out)) if r.week_out else "–",
+                                                        money(r.week_in), money(r.remaining)),
                              tags=("doit" if r.remaining > 0 else "ok",))
         for w in self.winfo_children():
             if isinstance(w, tk.Toplevel) and hasattr(w, "refresh"):
