@@ -54,15 +54,24 @@ jobs:
       - name: Tesseract OCR (inclus dans l'app)
         shell: pwsh
         run: |
-          for ($i = 1; $i -le 5; $i++) {
-            choco install tesseract -y --no-progress
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($i -eq 5) { exit 1 }
-            Write-Host "Chocolatey indisponible, nouvel essai dans 30 s ($i/5)"
-            Start-Sleep -Seconds 30
-          }
+          $ErrorActionPreference = "Continue"
+          $PSNativeCommandUseErrorActionPreference = $false
           $tess = "C:\Program Files\Tesseract-OCR"
+          for ($i = 1; $i -le 3 -and -not (Test-Path "$tess\tesseract.exe"); $i++) {
+            choco install tesseract -y --no-progress
+            if (-not (Test-Path "$tess\tesseract.exe")) { Write-Host "Chocolatey indisponible ($i/3)"; Start-Sleep -Seconds 20 }
+          }
+          if (-not (Test-Path "$tess\tesseract.exe")) {
+            Write-Host "Installation directe depuis UB-Mannheim/tesseract"
+            $headers = @{ Authorization = "Bearer ${{ github.token }}" }
+            $rel = Invoke-RestMethod "https://api.github.com/repos/UB-Mannheim/tesseract/releases/latest" -Headers $headers
+            $asset = $rel.assets | Where-Object { $_.name -like "*w64-setup*.exe" } | Select-Object -First 1
+            Invoke-WebRequest $asset.browser_download_url -OutFile "$env:RUNNER_TEMP\tess.exe"
+            Start-Process "$env:RUNNER_TEMP\tess.exe" -ArgumentList "/S" -Wait
+          }
+          if (-not (Test-Path "$tess\tesseract.exe")) { Write-Error "Tesseract introuvable"; exit 1 }
           Invoke-WebRequest "https://github.com/tesseract-ocr/tessdata_fast/raw/main/fra.traineddata" -OutFile "$tess\tessdata\fra.traineddata"
+          exit 0
 
       - name: Fabrication du .exe
         run: pyinstaller --noconfirm --clean --windowed --name PaladiumOutils --collect-submodules winrt --hidden-import pytesseract main.py
