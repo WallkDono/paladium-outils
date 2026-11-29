@@ -103,7 +103,7 @@ class Treasury:
         self.player = self.team.player
         own = self.team.own({})
         self.mine: dict = {"moves": own.get("moves", {}), "dues": own.get("dues", {}),
-                           "members": own.get("members", {})}
+                           "members": own.get("members", {}), "wiped_at": own.get("wiped_at", 0)}
         self.team.changed()
         self._merge()
 
@@ -113,14 +113,24 @@ class Treasury:
         moves: dict[str, dict] = {}
         dues: dict[str, dict] = {}
         members: dict[str, dict] = {}
+        # « Tout effacer » : tout ce qui a été saisi avant la remise à zéro la plus récente (par n'importe
+        # quel joueur de l'équipe) est ignoré
+        self.wiped_at = max((float(d.get("wiped_at") or 0) for d in sources), default=0.0)
+        epoch = self.wiped_at
         for d in sources:
             for mid, m in (d.get("moves") or {}).items():
+                if m.get("at", 0) <= epoch:
+                    continue
                 if mid not in moves or m.get("at", 0) > moves[mid].get("at", 0):
                     moves[mid] = m
             for w, e in (d.get("dues") or {}).items():
+                if e.get("at", 0) <= epoch:
+                    continue
                 if w not in dues or e.get("at", 0) > dues[w].get("at", 0):
                     dues[w] = e
             for n, e in (d.get("members") or {}).items():
+                if e.get("at", 0) <= epoch:
+                    continue
                 if n not in members or e.get("at", 0) > members[n].get("at", 0):
                     members[n] = e
         self.moves = sorted(
@@ -175,6 +185,11 @@ class Treasury:
         if cur is None or cur.get("del"):
             return
         self.mine["moves"][move_id] = {**cur, "at": time.time(), "del": True}
+        self.save()
+
+    def wipe(self):
+        """Repart complètement à zéro, pour toute l'équipe : mouvements, membres, montants dus."""
+        self.mine = {"moves": {}, "dues": {}, "members": {}, "wiped_at": time.time()}
         self.save()
 
     def reset_bank(self, keep_comments: bool = True):

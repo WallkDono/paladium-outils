@@ -395,21 +395,30 @@ class TreasuryWindow(tk.Toplevel):
         return f"{len(rows)} ligne(s) lue(s), déjà toutes importées"
 
     def reimport(self):
-        if not messagebox.askyesno(
-                "Repartir à zéro", "Oublier tout l'historique déjà importé depuis la banque ?\n\n"
-                "Les lignes de la banque sont retirées de la trésorerie (pour toute l'équipe), puis relues "
-                "dès que tu ouvres la banque en jeu : fais alors défiler la liste doucement jusqu'en bas pour "
-                "tout récupérer. Les entrées et sorties saisies à la main ne bougent pas.", parent=self):
+        choice = messagebox.askyesnocancel(
+            "Repartir à zéro",
+            "OUI : tout effacer et repartir complètement à zéro, pour toute l'équipe "
+            "(entrées, sorties, membres, montants dus, commentaires). Les lignes de la banque seront relues "
+            "dès que tu ouvres la banque en jeu.\n\n"
+            "NON : oublier seulement l'historique importé depuis la banque et le relire (les entrées / sorties "
+            "saisies à la main, les membres et les montants dus restent).\n\n"
+            "Annuler : ne rien changer.", parent=self)
+        if choice is None:
             return
-        keep = messagebox.askyesno("Commentaires", "Garder les commentaires déjà mis (ex. « Amélioration "
-                                                   "faction ») sur les lignes relues ?", parent=self)
-        self.t.reset_bank(keep_comments=keep)
+        if choice:
+            if not messagebox.askyesno("Tout effacer", "Sûr ? Tout sera effacé pour toute l'équipe, "
+                                                       "sans retour possible.", parent=self, icon="warning"):
+                return
+            self.t.wipe()
+        else:
+            self.t.reset_bank(keep_comments=False)
         self._session = []
         self._last_added = ""
         self.refresh()
         if self.reader_stop is None:
             self.start_reader()
-        self._reader_info("Ouvre la banque en jeu : les lignes visibles vont être réimportées.")
+        self._reader_info("Remis à zéro. Ouvre la banque en jeu, en haut de la liste, puis descends un cran de "
+                          "molette toutes les 2 secondes jusqu'en bas.")
 
     def test_reader(self):
         if not self.tcfg.get("zone"):

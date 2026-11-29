@@ -62,3 +62,24 @@ def test_faction_upgrade_withdrawals_not_counted():
         assert (r.withdrawn, r.total, r.week_out, r.remaining) == (2000, 1000, 2000, 0)
         assert t.balance() == -500                          # le solde compte bien tout
         assert "Amélioration faction" in t.comments()
+
+
+def test_wipe_everything_for_the_team():
+    with tempfile.TemporaryDirectory() as d:
+        a, b = Treasury(Path(d), "Mathis"), Treasury(Path(d), "Bob")
+        b.add("entree", 100, "Bob")
+        b.set_due(W2, 50)
+        a.refresh()
+        a.add("sortie", 30, "Bob", comment="Amélioration faction")
+        assert len(a.moves) == 2 and a.members
+        time.sleep(0.01)
+        a.wipe()
+        assert a.moves == [] and a.members == {} and a.dues == {} and a.balance() == 0
+        b.refresh()
+        assert b.moves == [] and b.members == {}          # effacé aussi chez les coéquipiers
+        time.sleep(0.01)
+        b.add("entree", 10, "Zed")                       # une nouvelle saisie après compte bien
+        a.refresh()
+        assert a.balance() == 10 and list(a.members) == ["Zed"]
+        a2 = Treasury(Path(d), "Mathis")                 # relancement de l'app : reste effacé
+        assert a2.balance() == 10
