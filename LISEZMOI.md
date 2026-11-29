@@ -23,7 +23,13 @@ Ensuite **chaque joueur** : Équipe / partage → **Synchro en ligne** → colle
 
 L'app envoie tes changements et récupère ceux de l'équipe toutes les 5 secondes. Sans Internet, elle continue en local et renvoie tout au retour de la connexion. Sur un nouveau PC, il suffit de remettre le même pseudo et le même code : tes données reviennent.
 
-> Toute personne qui a l'URL, la clé et le code d'équipe peut lire et modifier les données de l'équipe : ne les partage qu'avec tes coéquipiers.
+### Comptes : seuls les membres peuvent se connecter
+Pour que personne d'autre ne puisse lire ou modifier les données, le chef d'équipe fait une seule fois :
+1. **SQL Editor** → colle le contenu de **`supabase_securite.sql`** → **Run**. Dès lors, l'URL et la clé ne suffisent plus : il faut un compte.
+2. **Authentication → Sign In / Providers** : décoche **Allow new users to sign up** (personne ne peut se créer un compte tout seul) → **Save**.
+3. **Authentication → Users → Add user → Create new user** : e-mail du joueur, mot de passe, coche **Auto Confirm User**. Un compte par joueur.
+
+Chaque joueur, dans Équipe / partage : entre son **e-mail** et son **mot de passe** → **Se connecter** → **Enregistrer**. Le mot de passe n'est jamais enregistré sur le PC (seule la session l'est) ; il peut le changer avec **Changer mon mot de passe**. Pour retirer un joueur : supprime son compte dans Authentication → Users.
 
 ### Dossier partagé
 Un même dossier Google Drive, OneDrive ou Dropbox, partagé entre vous et synchronisé sur chaque PC. Plus lent (le temps que le Drive synchronise) mais sans compte à créer.

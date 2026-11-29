@@ -1,4 +1,5 @@
 -- Paladium Outils : table de synchro d'équipe (à coller dans Supabase > SQL Editor > Run)
+-- Puis lancer supabase_securite.sql pour réserver l'accès aux membres qui ont un compte.
 create table public.paladium_sync (
   team text not null,
   kind text not null,

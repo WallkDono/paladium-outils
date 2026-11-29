@@ -41,3 +41,51 @@ def test_two_players_and_new_pc():
     SyncThread(rc, "Alice", URL, "cle-test", "T2").cycle()   # nouveau PC d'Alice
     c = ChunkStore(rc, "Paladium", "Faction", "Alice")
     assert c.stats()["mine"] == 1 and c.visited_by(5, 5) == "Bob"
+
+
+def test_auth_required_and_login():
+    from chunktracker.sync import Auth, AuthError
+    root = Path(tempfile.mkdtemp())
+    # sans compte : refusé
+    try:
+        SupabaseClient(URL, "cle-test").test("secu1")
+        assert False
+    except AuthError as e:
+        assert "connectés" in str(e)
+    saved = []
+    auth = Auth(URL, "cle-test", on_change=lambda e, r: saved.append((e, r)))
+    try:
+        auth.login("alice@test.fr", "faux")
+        assert False
+    except AuthError as e:
+        assert "incorrect" in str(e)
+    auth.login("alice@test.fr", "motdepasse-A1")
+    assert auth.logged_in and saved[-1][0] == "alice@test.fr" and saved[-1][1]
+    a = ChunkStore(root, "Paladium", "Faction", "Alice")
+    a.visit(1, 1)
+    a.save()
+    SyncThread(root, "Alice", URL, "cle-test", "secu1", auth=auth).cycle()
+    assert SupabaseClient(URL, "cle-test", auth=auth).test("secu1") == 1
+    # redémarrage de l'app : seul le jeton de renouvellement est gardé
+    auth2 = Auth(URL, "cle-test", "alice@test.fr", saved[-1][1], on_change=lambda e, r: saved.append((e, r)))
+    rb = Path(tempfile.mkdtemp())
+    SyncThread(rb, "Alice", URL, "cle-test", "secu1", auth=auth2).cycle()
+    assert ChunkStore(rb, "Paladium", "Faction", "Alice").is_visited(1, 1)
+    # l'ancien jeton (usage unique) ne marche plus
+    old = Auth(URL, "cle-test", "alice@test.fr", saved[0][1])
+    try:
+        old.token()
+        assert False
+    except AuthError as e:
+        assert "expirée" in str(e) and not old.logged_in
+    # changement de mot de passe
+    try:
+        auth2.change_password("court")
+        assert False
+    except AuthError:
+        pass
+    auth2.change_password("nouveau-mdp-42")
+    Auth(URL, "cle-test").login("alice@test.fr", "nouveau-mdp-42")
+    fake_supabase.USERS["alice@test.fr"] = "motdepasse-A1"
+    auth2.logout()
+    assert not auth2.logged_in and saved[-1] == ("alice@test.fr", "")

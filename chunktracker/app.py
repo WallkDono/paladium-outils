@@ -27,9 +27,12 @@ class App:
         self.root.minsize(460, 360)
         self.open_windows: dict[str, tk.Toplevel] = {}
         self.sync = None
+        self.auth = None
         self._build()
         self.start_sync()
         self.root.after(1000, self._sync_status)
+        if self.config.sync_ok and self.auth is not None and not self.auth.logged_in:
+            self.root.after(600, self.open_team)       # compte renseigné mais pas connecté
         self.root.after(1500, self.check_update)
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
 
@@ -162,12 +165,28 @@ class App:
             self.sync.stop()
             self.sync = None
         c = self.config
+        self.auth = self.make_auth()
         if c.sync_ok:
             from .sync import SyncThread
             sy = c["sync"]
             c.data_dir.mkdir(parents=True, exist_ok=True)
-            self.sync = SyncThread(c.data_dir, c.player, sy["url"], sy["key"], sy["team"])
+            self.sync = SyncThread(c.data_dir, c.player, sy["url"], sy["key"], sy["team"], auth=self.auth)
             self.sync.start()
+
+    def make_auth(self):
+        """Compte du joueur, partagé par la synchro et la fenêtre Équipe (un seul jeton à la fois)."""
+        sy = self.config["sync"]
+        if not ((sy.get("email") or "").strip() and sy.get("url") and sy.get("key")):
+            return None
+        if self.auth is not None and self.auth.email == sy["email"].strip() and self.auth.logged_in:
+            return self.auth
+        from .sync import Auth
+        return Auth(sy["url"], sy["key"], sy["email"], sy.get("session", ""), on_change=self._auth_changed)
+
+    def _auth_changed(self, email: str, session: str):
+        sy = self.config["sync"]
+        sy["email"], sy["session"] = email, session
+        self.config.save()
 
     def _sync_status(self):
         if self.root.winfo_exists():
@@ -294,25 +313,48 @@ class TeamDialog(tk.Toplevel):
             self.online += [l1, e]
         self.b_test = theme.button(p, "Tester la connexion", self.test)
         self.b_test.grid(row=6, column=2, padx=6)
-        self.l_test = theme.label(p, "Le même URL, la même clé et le même code d'équipe pour tous les joueurs.",
+        # compte du joueur : e-mail + mot de passe (le mot de passe n'est jamais enregistré)
+        self.auth = app.auth if app.auth is not None and app.auth.logged_in else None
+        self.v_email = tk.StringVar(value=sy.get("email", ""))
+        self.v_pass = tk.StringVar()
+        l3 = theme.label(p, "E-mail", bg=theme.PANEL)
+        l3.grid(row=7, column=0, sticky="w", padx=(20, 0))
+        e3 = theme.entry(p, self.v_email, 32)
+        e3.grid(row=7, column=1, sticky="w", pady=2)
+        l4 = theme.label(p, "Mot de passe", bg=theme.PANEL)
+        l4.grid(row=8, column=0, sticky="w", padx=(20, 0))
+        e4 = theme.entry(p, self.v_pass, 32)
+        e4.configure(show="•")
+        e4.grid(row=8, column=1, sticky="w", pady=2)
+        e4.bind("<Return>", lambda e: self.login())
+        self.b_login = theme.button(p, "Se connecter", self.login, primary=True)
+        self.b_login.grid(row=8, column=2, padx=6)
+        acc = tk.Frame(p, bg=theme.PANEL)
+        acc.grid(row=9, column=0, columnspan=3, sticky="w", padx=(20, 0), pady=(2, 0))
+        self.l_acc = theme.label(acc, "", bg=theme.PANEL, font=theme.FONT_S)
+        self.l_acc.pack(side="left")
+        self.b_pwd = theme.button(acc, "Changer mon mot de passe", self.change_password)
+        self.b_out = theme.button(acc, "Se déconnecter", self.logout)
+        self.l_test = theme.label(p, "Le même URL, la même clé et le même code d'équipe pour tous les joueurs. "
+                                     "Chaque joueur se connecte avec son propre e-mail et mot de passe.",
                                   muted=True, bg=theme.PANEL, font=theme.FONT_S, wraplength=480, justify="left")
-        self.l_test.grid(row=7, column=0, columnspan=3, sticky="w", padx=(20, 0))
-        self.online += [self.b_test]
+        self.l_test.grid(row=10, column=0, columnspan=3, sticky="w", padx=(20, 0))
+        self.online += [self.b_test, l3, e3, l4, e4, self.b_login]
 
-        radio("Dossier partagé (Google Drive, OneDrive, Dropbox…)", "dossier", 8)
+        radio("Dossier partagé (Google Drive, OneDrive, Dropbox…)", "dossier", 11)
         self.v_dir = tk.StringVar(value=cfg.get("shared_dir") or "")
         l2 = theme.label(p, "Dossier", bg=theme.PANEL)
-        l2.grid(row=9, column=0, sticky="w", padx=(20, 0))
+        l2.grid(row=12, column=0, sticky="w", padx=(20, 0))
         e2 = theme.entry(p, self.v_dir, 44)
-        e2.grid(row=9, column=1, sticky="w", pady=2)
+        e2.grid(row=12, column=1, sticky="w", pady=2)
         b2 = theme.button(p, "Parcourir…", self.browse)
-        b2.grid(row=9, column=2, padx=6)
+        b2.grid(row=12, column=2, padx=6)
         self.folder = [l2, e2, b2]
 
         self.v_copy = tk.BooleanVar(value=True)
         tk.Checkbutton(p, text="Copier mes données actuelles vers le nouvel emplacement", variable=self.v_copy,
                        bg=theme.PANEL, fg=theme.FG, selectcolor=theme.PANEL_HI, activebackground=theme.PANEL,
-                       font=theme.FONT_S).grid(row=10, column=0, columnspan=3, sticky="w", pady=(12, 0))
+                       font=theme.FONT_S).grid(row=13, column=0, columnspan=3, sticky="w", pady=(12, 0))
         bar = tk.Frame(self, bg=theme.BG)
         bar.pack(fill="x", padx=12, pady=(0, 12))
         theme.button(bar, "Enregistrer", self.save, primary=True).pack(side="right")
@@ -325,6 +367,79 @@ class TeamDialog(tk.Toplevel):
             w.configure(state="normal" if m == "ligne" else "disabled")
         for w in self.folder:
             w.configure(state="normal" if m == "dossier" else "disabled")
+        self._account()
+
+    def _account(self):
+        """Affiche l'état du compte : connecté (avec boutons) ou non."""
+        on = self.auth is not None and self.auth.logged_in
+        if on:
+            self.l_acc.configure(text=f"✔ Connecté : {self.auth.email}   ", fg=theme.GOOD)
+            self.b_pwd.pack(side="left", padx=(0, 6))
+            self.b_out.pack(side="left")
+        else:
+            self.l_acc.configure(text="Non connecté." if self.v_email.get().strip() else
+                                 "Sans compte (si l'équipe a activé les comptes, la synchro sera refusée).",
+                                 fg=theme.MUTED)
+            self.b_pwd.pack_forget()
+            self.b_out.pack_forget()
+
+    def login(self):
+        from .sync import Auth, SyncError
+        url, key = self.v_url.get().strip(), self.v_key.get().strip()
+        email, pwd = self.v_email.get().strip(), self.v_pass.get()
+        if not (url.startswith("https://") and key):
+            self.l_test.configure(text="Remplis d'abord l'URL et la clé.", fg=theme.BAD)
+            return
+        if "@" not in email or not pwd:
+            self.l_test.configure(text="Entre ton e-mail et ton mot de passe.", fg=theme.BAD)
+            return
+        self.l_test.configure(text="Connexion…", fg=theme.MUTED)
+        self.update_idletasks()
+        auth = Auth(url, key, on_change=self.app._auth_changed)
+        try:
+            auth.login(email, pwd)
+        except SyncError as e:
+            self.l_test.configure(text="✘ " + str(e), fg=theme.BAD)
+            return
+        self.v_pass.set("")
+        if self.app.auth is not None and self.app.auth is not auth:
+            self.app.auth.on_change = None       # l'ancienne session ne doit plus écrire dans la config
+        self.auth = auth
+        self.app.auth = auth
+        self._account()
+        if self.v_team.get().strip():
+            self.test()
+        else:
+            self.l_test.configure(text="✔ Connecté. Renseigne le code d'équipe puis Enregistrer.", fg=theme.GOOD)
+
+    def change_password(self):
+        from .sync import SyncError
+        from tkinter import simpledialog
+        if self.auth is None:
+            return
+        p1 = simpledialog.askstring("Nouveau mot de passe", "Nouveau mot de passe (8 caractères minimum) :",
+                                    show="•", parent=self)
+        if not p1:
+            return
+        p2 = simpledialog.askstring("Nouveau mot de passe", "Retape-le pour confirmer :", show="•", parent=self)
+        if p1 != p2:
+            messagebox.showerror("Mot de passe", "Les deux mots de passe ne sont pas identiques.", parent=self)
+            return
+        try:
+            self.auth.change_password(p1)
+        except SyncError as e:
+            messagebox.showerror("Mot de passe", str(e), parent=self)
+            return
+        messagebox.showinfo("Mot de passe", "Mot de passe changé. Utilise-le à ta prochaine connexion.",
+                            parent=self)
+
+    def logout(self):
+        if self.auth is not None:
+            self.auth.logout()
+        self.auth = None
+        self._account()
+        self.l_test.configure(text="Déconnecté : la synchro s'arrête jusqu'à la prochaine connexion.",
+                              fg=theme.MUTED)
 
     def test(self):
         from .sync import SupabaseClient, SyncError
@@ -336,7 +451,7 @@ class TeamDialog(tk.Toplevel):
         self.l_test.configure(text="Test en cours…", fg=theme.MUTED)
         self.update_idletasks()
         try:
-            n = SupabaseClient(url, key).test(team)
+            n = SupabaseClient(url, key, auth=self.auth).test(team)
             self.l_test.configure(text=f"✔ Connexion OK. Données déjà présentes pour cette équipe : {n} fichier(s).",
                                   fg=theme.GOOD)
         except SyncError as e:
@@ -377,7 +492,10 @@ class TeamDialog(tk.Toplevel):
                     pass
         cfg["player"] = player
         cfg["shared_dir"] = d
-        cfg["sync"] = {"enabled": mode == "ligne", "url": url, "key": key, "team": team}
+        email = self.v_email.get().strip()
+        session = self.auth.refresh_token if self.auth is not None and self.auth.email == email else ""
+        cfg["sync"] = {"enabled": mode == "ligne", "url": url, "key": key, "team": team,
+                       "email": email, "session": session}
         cfg.save()
         new_dir = cfg.data_dir
         from .storage import safe_name

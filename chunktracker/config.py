@@ -31,6 +31,8 @@ DEFAULTS = {
         "url": "",                  # https://xxxx.supabase.co
         "key": "",                  # clé « anon public » / « publishable »
         "team": "",                 # code d'équipe, le même pour tous les joueurs
+        "email": "",                # compte du joueur (Supabase Auth) ; vide = sans compte
+        "session": "",              # jeton de renouvellement (jamais le mot de passe)
     },
     "game_only": True,              # l'app ne capture / n'affiche / ne réagit que si Paladium est au premier plan
     "game_title": "Paladium - ",    # début du titre de la fenêtre du jeu (« Paladium - <pseudo> »), pas le launcher
