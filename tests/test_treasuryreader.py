@@ -114,3 +114,29 @@ def test_false_single_anchor_rejected():
 def test_name_with_space():
     assert parse_bank_line("vadami tv [membre] 29 nov., 2026 +1 000 $").person == "vadami_tv"
     assert parse_bank_line("4 Bob_42 [membre] 29 nov., 2026 +1 000 $").person == "Bob_42"
+
+
+def test_import_stops_at_known_and_flags_doubts():
+    from chunktracker.treasuryreader import candidates
+    with tempfile.TemporaryDirectory() as d:
+        t = Treasury(Path(d), "Mathis")
+        # 1re importation : tout, descendu jusqu'en bas
+        session = []
+        for sc in (REAL[0:7], REAL[6:13], REAL[12:19]):
+            session = stitch(session, sc)
+        cands, reached = candidates(t.bank_known, session)
+        assert not reached and len(cands) == 19
+        assert {c.row.amount for c in cands if c.doubt} == {1000, 2000}   # T+1000 et W+2000 deux fois le même jour
+        t.import_bank([(0, c.row) for c in cands])
+        # le lendemain : 3 nouvelles lignes en haut, on s'arrête à la dernière donnée connue
+        new = [R("Zed", 50, "2026-11-30"), R("TirixL2L", -10000), R("Zed", 70, "2026-11-30")]
+        session = stitch([], new + REAL[0:4])
+        cands, reached = candidates(t.bank_known, session)
+        assert reached and [c.row for c in cands] == new
+        assert [bool(c.doubt) for c in cands] == [False, True, False]   # -10 000 déjà vu ce jour-là
+        # la dernière donnée connue sautée par l'OCR : on s'arrête quand même
+        cands, reached = candidates(t.bank_known, stitch([], new + REAL[1:5]))
+        assert reached and [c.row for c in cands] == new
+        t.import_bank([(0, c.row) for c in cands])
+        assert [m.member for m in sorted(t.moves, key=lambda m: -t._raw[m.id]["bank_seq"])][:4] == \
+            ["Zed", "TirixL2L", "Zed", "TirixL2L"]

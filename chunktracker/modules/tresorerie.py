@@ -10,7 +10,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from .. import ocr, theme, winutil
 from ..inventory import fmt_price, parse_price
 from ..treasury import Treasury, shift_week, week_label, week_of
-from ..treasuryreader import parse_bank_text, plan_merge, preprocess_bank, same_row, stitch
+from ..treasuryreader import candidates, parse_bank_text, preprocess_bank, same_row, stitch
 from .chunk_tracker import RegionSelector
 from .inventory_value import _style_tree
 
@@ -56,16 +56,11 @@ class TreasuryWindow(tk.Toplevel):
         _style_tree()
         self.week = week_of(dt.date.today())
         self.tcfg = app.config["treasury"]
-        self.reader_stop: threading.Event | None = None
-        self.reader_q: "queue.Queue[tuple]" = queue.Queue()
         self.engine = None
         self._open_data()
         self._build()
         self.refresh()
         self.after(10_000, self._auto_refresh)
-        self.after(200, self._poll_reader)
-        if self.tcfg.get("auto") and self.tcfg.get("zone"):
-            self.after(500, self.start_reader)
 
     # ------------------------------------------------------------ données
     def _open_data(self):
@@ -110,8 +105,8 @@ class TreasuryWindow(tk.Toplevel):
         game = theme.panel(self)
         game.pack(fill="x", padx=12, pady=6)
         theme.label(game, "Lecture de la banque de faction", font=theme.FONT_B, bg=theme.PANEL).grid(row=0, column=0, sticky="w")
-        self.b_reader = theme.button(game, "Activer la lecture", self.toggle_reader, primary=True)
-        self.b_reader.grid(row=0, column=1, padx=6)
+        theme.button(game, "Importer depuis la banque…", lambda: ImportDialog(self), primary=True
+                     ).grid(row=0, column=1, padx=6)
         theme.button(game, "Choisir la zone…", self.pick_zone).grid(row=0, column=2, padx=6)
         theme.button(game, "Tester (3 s)", self.test_reader).grid(row=0, column=3)
         theme.button(game, "Repartir à zéro", self.reimport).grid(row=0, column=4, padx=6)
@@ -179,6 +174,7 @@ class TreasuryWindow(tk.Toplevel):
     def refresh(self):
         if not self.winfo_exists():
             return
+        self._reader_info()
         tin, tout = self.t.totals()
         self.l_balance.configure(text=f"Solde de la faction : {money(self.t.balance())}")
         self.l_flows.configure(text=f"Entrées : {money(tin)}   ·   Sorties / dépenses : − {money(tout)}   ·   "
@@ -263,13 +259,12 @@ class TreasuryWindow(tk.Toplevel):
         if not self.tcfg.get("zone"):
             txt = ("Ouvre la banque de faction en jeu, puis « Choisir la zone… » autour des lignes de "
                    "l'historique des transactions.")
-        elif self.reader_stop is not None:
-            txt = ("● Lecture active : quand tu ouvres la banque en jeu, les nouvelles lignes de l'historique "
-                   "sont ajoutées toutes seules.")
         else:
-            txt = "Lecture coupée."
+            n = len(self.t.bank_known)
+            txt = (f"{n} ligne(s) de la banque déjà enregistrée(s). « Importer depuis la banque… » : ouvre la "
+                   "banque en haut de la liste et descends doucement ; l'import s'arrête tout seul aux "
+                   "données déjà enregistrées.")
         self.l_reader.configure(text=txt + (("\n" + extra) if extra else ""))
-        self.b_reader.configure(text="Couper la lecture" if self.reader_stop is not None else "Activer la lecture")
 
     def pick_zone(self):
         self.iconify()
@@ -296,131 +291,6 @@ class TreasuryWindow(tk.Toplevel):
         text = self.engine.read_text(preprocess_bank(img))
         return text, parse_bank_text(text), img
 
-    def toggle_reader(self):
-        if self.reader_stop is not None:
-            self.stop_reader()
-            self.tcfg["auto"] = False
-        else:
-            self.start_reader()
-        self.app.config.save()
-
-    def start_reader(self):
-        if self.reader_stop is not None or not self.tcfg.get("zone") or self._engine() is None:
-            self._reader_info()
-            return
-        self.tcfg["auto"] = True
-        stop = self.reader_stop = threading.Event()
-
-        def stable(a, b):
-            """Deux lectures « pareilles », en tolérant une lettre mal lue (survol de la souris…)."""
-            return bool(a) and b is not None and len(a) == len(b) and all(
-                same_row(x.key, y.key) for x, y in zip(a, b))
-
-        def work():
-            g = None
-            prev, unstable = None, 0
-            while not stop.is_set():
-                try:
-                    if g is None:
-                        g = ocr.Grabber()
-                    if not winutil.game_active():
-                        self.reader_q.put(("none", "en attente : Paladium n'est pas au premier plan"))
-                        prev = None
-                    else:
-                        text, rows, _ = self._read_zone(g)
-                        if not rows:
-                            self.reader_q.put(("none", "aucune ligne lue (banque fermée ou zone mal placée ?)"))
-                        elif stable(rows, prev):
-                            unstable = 0
-                            self.reader_q.put(("rows", rows))
-                        else:
-                            unstable += 1
-                            if unstable == 6:
-                                from .. import journal
-                                journal.write("Banque : lectures instables", text)
-                            self.reader_q.put(("idle", f"{len(rows)} ligne(s) lue(s), vérification…"))
-                        prev = rows
-                except Exception as e:  # la lecture ne doit jamais s'arrêter pour une erreur
-                    from .. import journal
-                    journal.write("Banque : erreur de lecture", repr(e))
-                    self.reader_q.put(("err", str(e) or e.__class__.__name__))
-                    try:
-                        if g is not None:
-                            g.close()
-                    except Exception:
-                        pass
-                    g = None
-                stop.wait(1.0)
-            if g is not None:
-                g.close()
-
-        threading.Thread(target=work, daemon=True).start()
-        self._reader_info()
-
-    def stop_reader(self):
-        if self.reader_stop is not None:
-            self.reader_stop.set()
-            self.reader_stop = None
-        self._reader_info()
-
-    def _poll_reader(self):
-        if not self.winfo_exists():
-            return
-        try:
-            self._poll_reader_once()
-        except Exception:   # une erreur ne doit jamais arrêter la lecture
-            import sys
-            from .. import journal
-            journal.exception("Banque : erreur à l'import", *sys.exc_info())
-            self._session = []
-            self._reader_info("⚠ erreur à l'import (notée dans donnees\\journal.txt), on continue…")
-        self.after(500, self._poll_reader)
-
-    def _poll_reader_once(self):
-        rows, status = None, None
-        while True:
-            try:
-                kind, val = self.reader_q.get_nowait()
-            except queue.Empty:
-                break
-            if kind == "rows":
-                self._session = stitch(getattr(self, "_session", []), val)
-                rows = self._session
-            elif kind == "none":       # banque fermée : la prochaine ouverture repart d'un nouvel écran
-                self._session = []
-                status = val
-            elif kind == "err":
-                status = "⚠ " + val
-            else:
-                status = val
-        if rows is not None:
-            status = self._import(rows)
-        if status is not None and self.reader_stop is not None:
-            self._reader_info(f"Dernière lecture à {dt.datetime.now():%H:%M:%S} : {status}"
-                              + (f"\n{self._last_added}" if getattr(self, "_last_added", "") else ""))
-
-    def _import(self, rows) -> str:
-        self.t.refresh()   # récupère d'abord ce que les coéquipiers ont déjà importé
-        plan = plan_merge(self.t.bank_known, rows)
-        if plan is None:
-            if not getattr(self, "_logged_mismatch", False):
-                from .. import journal
-                fmt = lambda k: f"{k[0]} {k[1]} {k[2]:+.2f}"  # noqa: E731
-                journal.write("Banque : lignes non raccordées",
-                              "Déjà importées (les plus récentes) :\n" + "\n".join(fmt(k) for k in self.t.bank_known[:12])
-                              + "\nVues à l'écran :\n" + "\n".join(fmt(r.key) for r in rows[:12]))
-                self._logged_mismatch = True
-            return (f"{len(rows)} ligne(s) vue(s) depuis l'ouverture de la banque, mais elles ne se raccordent pas "
-                    "encore à l'historique déjà importé. Fais défiler doucement vers le bas jusqu'aux lignes déjà "
-                    "importées (elles seront alors toutes ajoutées), ou clique sur « Repartir à zéro ».")
-        self._logged_mismatch = False
-        n = self.t.import_bank(plan)
-        if n:
-            self.refresh()
-            self._last_added = f"{n} ligne(s) ajoutée(s) à {dt.datetime.now():%H:%M}"
-            return f"{n} nouvelle(s) ligne(s) ajoutée(s)"
-        return f"{len(rows)} ligne(s) lue(s), déjà toutes importées"
-
     def reimport(self):
         choice = messagebox.askyesnocancel(
             "Repartir à zéro",
@@ -439,13 +309,8 @@ class TreasuryWindow(tk.Toplevel):
             self.t.wipe()
         else:
             self.t.reset_bank(keep_comments=False)
-        self._session = []
-        self._last_added = ""
         self.refresh()
-        if self.reader_stop is None:
-            self.start_reader()
-        self._reader_info("Remis à zéro. Ouvre la banque en jeu, en haut de la liste, puis descends un cran de "
-                          "molette toutes les 2 secondes jusqu'en bas.")
+        self._reader_info("Remis à zéro. Clique sur « Importer depuis la banque… » pour tout relire.")
 
     def test_reader(self):
         if not self.tcfg.get("zone"):
@@ -485,10 +350,185 @@ class TreasuryWindow(tk.Toplevel):
         self.after(3000, run)
 
     def shutdown(self):
-        self.stop_reader()
+        pass
 
     def close(self):
         self.shutdown()
+        self.destroy()
+
+
+class ImportDialog(tk.Toplevel):
+    """Import de l'historique de la banque, ligne par ligne : on lit pendant que le joueur descend
+    dans la liste (plus récentes en haut) et on s'arrête aux données déjà enregistrées."""
+
+    def __init__(self, owner: TreasuryWindow):
+        super().__init__(owner)
+        self.owner = owner
+        theme.style_window(self, "Importer depuis la banque")
+        self.geometry("760x560")
+        if not owner.tcfg.get("zone"):
+            self.destroy()
+            owner.pick_zone()
+            return
+        if owner._engine() is None:
+            self.destroy()
+            return
+        owner.t.refresh()
+        self.known = list(owner.t.bank_known)
+        self.session: list = []
+        self.checked: dict = {}      # (clé, n-ième) -> coché
+        self.cands: list = []
+        self.reached = False
+        self.q: "queue.Queue[tuple]" = queue.Queue()
+        self.stop = threading.Event()
+        first = not self.known
+        theme.label(self, ("Première importation : ouvre la banque en jeu, EN HAUT de la liste, puis descends "
+                           "un cran de molette toutes les 2 secondes jusqu'en bas." if first else
+                           "Ouvre la banque en jeu, EN HAUT de la liste, puis descends un cran de molette toutes "
+                           "les 2 secondes. L'import s'arrête tout seul à la dernière ligne déjà enregistrée."),
+                    wraplength=730, justify="left").pack(anchor="w", padx=12, pady=(12, 4))
+        self.l_state = theme.label(self, "En attente de la banque…", font=theme.FONT_B, fg=theme.ACCENT)
+        self.l_state.pack(anchor="w", padx=12, pady=(0, 6))
+        self.tree = ttk.Treeview(self, columns=("ok", "date", "membre", "montant", "etat"), show="headings")
+        for col, txt, w, anchor in (("ok", "Ajouter", 60, "center"), ("date", "Date", 90, "w"),
+                                    ("membre", "Membre", 140, "w"), ("montant", "Montant", 120, "e"),
+                                    ("etat", "État", 300, "w")):
+            self.tree.heading(col, text=txt)
+            self.tree.column(col, width=w, anchor=anchor)
+        self.tree.tag_configure("doute", foreground=theme.ACCENT)
+        self.tree.tag_configure("entree", foreground=theme.GOOD)
+        self.tree.tag_configure("sortie", foreground=theme.BAD)
+        self.tree.pack(fill="both", expand=True, padx=12)
+        self.tree.bind("<Button-1>", self._toggle)
+        theme.label(self, "Clique sur une ligne pour la cocher / décocher. Les lignes en jaune sont des doublons "
+                          "possibles : coche-les seulement si ce sont bien des transactions différentes.",
+                    muted=True, font=theme.FONT_S, wraplength=730, justify="left").pack(anchor="w", padx=12, pady=4)
+        bar = tk.Frame(self, bg=theme.BG)
+        bar.pack(fill="x", padx=12, pady=(0, 12))
+        self.b_ok = theme.button(bar, "Ajouter les lignes cochées", self.ok, primary=True)
+        self.b_ok.pack(side="right")
+        theme.button(bar, "Annuler", self.cancel).pack(side="right", padx=6)
+        theme.button(bar, "Recommencer", self.restart).pack(side="left")
+        self.protocol("WM_DELETE_WINDOW", self.cancel)
+        threading.Thread(target=self._work, daemon=True).start()
+        self.after(300, self._poll)
+
+    # lecture en arrière-plan : deux lectures pareilles de suite = écran fiable
+    def _work(self):
+        g, prev = None, None
+        while not self.stop.is_set():
+            try:
+                if g is None:
+                    g = ocr.Grabber()
+                if not winutil.game_active():
+                    self.q.put(("info", "En attente : mets Paladium au premier plan, banque ouverte."))
+                    prev = None
+                else:
+                    _, rows, _ = self.owner._read_zone(g)
+                    if not rows:
+                        self.q.put(("info", "Aucune ligne lue : banque fermée, ou zone mal placée ?"))
+                    elif prev is not None and len(rows) == len(prev) and all(
+                            same_row(a.key, b.key) for a, b in zip(rows, prev)):
+                        self.q.put(("rows", rows))
+                    prev = rows
+            except Exception as e:
+                from .. import journal
+                journal.write("Import banque : erreur de lecture", repr(e))
+                self.q.put(("info", f"⚠ {e}"))
+                g = None
+            self.stop.wait(0.8)
+
+    def _poll(self):
+        if not self.winfo_exists():
+            return
+        try:
+            changed, info = False, None
+            while True:
+                try:
+                    kind, val = self.q.get_nowait()
+                except queue.Empty:
+                    break
+                if kind == "info":
+                    info = val
+                elif not self.reached:
+                    new = stitch(self.session, val)
+                    if [r.key for r in new] != [r.key for r in self.session]:
+                        self.session, changed = new, True
+            if changed:
+                self.cands, self.reached = candidates(self.known, self.session)
+                self._show()
+            if self.reached:
+                self.l_state.configure(text=f"✔ Dernière ligne déjà enregistrée atteinte : {len(self.cands)} "
+                                            "nouvelle(s) ligne(s). Tu peux arrêter de défiler.", fg=theme.GOOD)
+                self.stop.set()
+            elif changed or info:
+                base = f"{len(self.cands)} ligne(s) lue(s)"
+                self.l_state.configure(text=base + (f" — {info}" if info and not changed else
+                                                    " — continue de descendre doucement…"), fg=theme.ACCENT)
+        except Exception:
+            import sys
+            from .. import journal
+            journal.exception("Import banque : erreur", *sys.exc_info())
+        self.after(300, self._poll)
+
+    def _ids(self):
+        seen: dict = {}
+        out = []
+        for c in self.cands:
+            k = c.row.key
+            seen[k] = seen.get(k, 0) + 1
+            out.append((k, seen[k]))
+        return out
+
+    def _show(self):
+        self.tree.delete(*self.tree.get_children())
+        for i, (c, cid) in enumerate(zip(self.cands, self._ids())):
+            if cid not in self.checked:
+                self.checked[cid] = not c.doubt
+            r = c.row
+            amount = (money(r.amount) if r.amount > 0 else "− " + money(-r.amount))
+            state = ("Doublon ? " + c.doubt) if c.doubt else "Nouvelle"
+            self.tree.insert("", "end", iid=str(i), tags=("doute" if c.doubt else
+                                                          ("entree" if r.amount > 0 else "sortie"),),
+                             values=("☑" if self.checked[cid] else "☐",
+                                     dt.date.fromisoformat(r.day).strftime("%d/%m/%Y"), r.person, amount, state))
+        n = sum(1 for cid in self._ids() if self.checked.get(cid))
+        self.b_ok.configure(text=f"Ajouter les lignes cochées ({n})")
+
+    def _toggle(self, e):
+        row = self.tree.identify_row(e.y)
+        if row == "":
+            return
+        cid = self._ids()[int(row)]
+        self.checked[cid] = not self.checked.get(cid)
+        self._show()
+
+    def restart(self):
+        self.session, self.cands, self.checked, self.reached = [], [], {}, False
+        self._show()
+        self.l_state.configure(text="Recommence : banque ouverte, en haut de la liste.", fg=theme.ACCENT)
+        if self.stop.is_set():
+            self.stop = threading.Event()
+            threading.Thread(target=self._work, daemon=True).start()
+
+    def ok(self):
+        chosen = [c.row for c, cid in zip(self.cands, self._ids()) if self.checked.get(cid)]
+        if not chosen:
+            self.cancel()
+            return
+        if not self.reached and self.known and not messagebox.askyesno(
+                "Importer", "La dernière ligne déjà enregistrée n'a pas encore été vue : il manque peut-être des "
+                            "lignes entre celles-ci et l'historique. Ajouter quand même ?", parent=self):
+            return
+        self.stop.set()
+        self.owner.t.refresh()
+        n = self.owner.t.import_bank([(0, r) for r in chosen])
+        self.owner.refresh()
+        self.owner._reader_info(f"{n} ligne(s) ajoutée(s) depuis la banque à {dt.datetime.now():%H:%M}.")
+        self.destroy()
+
+    def cancel(self):
+        self.stop.set()
         self.destroy()
 
 

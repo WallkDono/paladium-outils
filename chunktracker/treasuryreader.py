@@ -204,3 +204,46 @@ def stitch(session: list[BankRow], seen: list[BankRow]) -> list[BankRow]:
     if plan is None:
         return list(seen)          # saut dans la liste : on recommence à partir de cet écran
     return apply_plan(session, plan)
+
+
+@dataclass
+class Candidate:
+    row: BankRow
+    doubt: str = ""          # raison du doute (vide = ligne nouvelle sûre)
+
+
+def find_known_start(known: list[tuple], session: list[BankRow]) -> Optional[int]:
+    """Position, dans la liste lue (plus récente en haut), de la dernière donnée déjà enregistrée
+    (known[0]), confirmée par la ligne suivante. Tolère une ligne sautée par l'OCR d'un côté ou de
+    l'autre. None tant qu'elle n'est pas (encore) visible."""
+    if not known:
+        return None
+    k = known
+    for p, r in enumerate(session):
+        nxt = session[p + 1].key if p + 1 < len(session) else None
+        if same_row(r.key, k[0]):
+            if len(k) == 1:
+                return p
+            if nxt is not None and (same_row(nxt, k[1]) or (len(k) > 2 and same_row(nxt, k[2]))):
+                return p
+        # known[0] sauté par l'OCR : la 1re ligne vue est known[1], suivie de known[2]
+        if len(k) > 2 and same_row(r.key, k[1]) and nxt is not None and same_row(nxt, k[2]):
+            if p == 0 or not same_row(session[p - 1].key, k[0]):
+                return p
+    return None
+
+
+def candidates(known: list[tuple], session: list[BankRow]) -> tuple[list[Candidate], bool]:
+    """Lignes à ajouter (dans l'ordre de l'écran, plus récente en premier) et si on a atteint les
+    données déjà enregistrées (= on peut arrêter de défiler)."""
+    stop = find_known_start(known, session)
+    new = session if stop is None else session[:stop]
+    out = []
+    for i, r in enumerate(new):
+        doubt = ""
+        if any(same_row(r.key, k) for k in known):
+            doubt = "identique à une ligne déjà enregistrée ce jour-là"
+        elif any(same_row(r.key, o.key) for o in new[:i]):
+            doubt = "identique à une ligne juste au-dessus"
+        out.append(Candidate(r, doubt))
+    return out, stop is not None
