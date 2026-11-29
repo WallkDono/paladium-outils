@@ -42,17 +42,23 @@ def configure_game(enabled: bool, title: str) -> None:
 
 
 def foreground_window() -> tuple[str, int]:
-    """(titre, pid) de la fenêtre au premier plan."""
+    """(titre, pid) de la fenêtre au premier plan.
+
+    Le pid est lu en premier : si la fenêtre est à nous, on ne lit pas son titre. GetWindowTextW
+    sur une de nos propres fenêtres, depuis un autre thread, attend que la fenêtre principale
+    réponde, et pouvait bloquer l'app (« ne répond plus »). InternalGetWindowText n'envoie aucun
+    message, il ne peut pas bloquer."""
     if not IS_WIN:
         return "", 0
     hwnd = user32.GetForegroundWindow()
     if not hwnd:
         return "", 0
-    n = user32.GetWindowTextLengthW(hwnd)
-    buf = ctypes.create_unicode_buffer(n + 1)
-    user32.GetWindowTextW(hwnd, buf, n + 1)
     pid = wintypes.DWORD()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if pid.value == os.getpid():
+        return "", pid.value
+    buf = ctypes.create_unicode_buffer(512)
+    user32.InternalGetWindowText(hwnd, buf, 512)
     return buf.value, pid.value
 
 
@@ -68,19 +74,22 @@ def title_matches(title: str, pid: int, keyword: str, own_pid: int) -> bool:
 
 def game_active() -> bool:
     """La fenêtre de Paladium est-elle au premier plan ? (toujours vrai si l'option est coupée
-    ou hors Windows). Résultat gardé 150 ms : appelable souvent, depuis n'importe quel thread."""
+    ou hors Windows). Résultat gardé 150 ms : appelable souvent, depuis n'importe quel thread.
+    Aucun verrou n'est gardé pendant les appels Windows (sinon risque de blocage entre threads)."""
     if not GAME["enabled"] or not IS_WIN:
         return True
     now = time.monotonic()
     with _lock:
-        if now - _cache["t"] > 0.15:
-            try:
-                title, pid = foreground_window()
-                _cache["v"] = title_matches(title, pid, GAME["title"], os.getpid())
-            except Exception:
-                _cache["v"] = True
-            _cache["t"] = now
-        return _cache["v"]
+        if now - _cache["t"] <= 0.15:
+            return _cache["v"]
+    try:
+        title, pid = foreground_window()
+        v = title_matches(title, pid, GAME["title"], os.getpid())
+    except Exception:
+        v = True
+    with _lock:
+        _cache["v"], _cache["t"] = v, now
+    return v
 
 
 GWL_EXSTYLE = -20

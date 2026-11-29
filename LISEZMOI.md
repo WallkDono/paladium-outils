@@ -163,6 +163,8 @@ Copie `chunktracker\modules\_modele.py`, renomme-le, puis ajoute-le dans la list
 
 ## Problèmes fréquents
 
+- **L'app se bloque ou plante** : envoie le fichier `donnees\journal.txt` (à côté de l'app). Il note les erreurs et ce que faisait l'app si elle a arrêté de répondre.
+
 - **« coordonnées non visibles »** : F3 fermé, zone mal placée, ou jeu sur un autre écran. Refais « Choisir la zone » puis « Tester la lecture ».
 - **Mini-carte invisible** : passe le jeu en fenêtré / plein écran fenêtré.
 - **Mauvaise zone après changement de résolution ou d'échelle d'interface** : refais « Choisir la zone ».

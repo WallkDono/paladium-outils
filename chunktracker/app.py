@@ -19,6 +19,10 @@ class App:
         self.config = Config()
         winutil.configure_game(self.config["game_only"], self.config["game_title"])
         self.root = tk.Tk()
+        from . import journal
+        journal.setup(self.config.local_dir)
+        self.root.report_callback_exception = lambda *e: journal.exception("Erreur", *e)
+        journal.Watchdog(self.root, VERSION).start()
         theme.style_window(self.root, f"{APP_NAME} {VERSION}")
         self.root.minsize(460, 360)
         self.open_windows: dict[str, tk.Toplevel] = {}
