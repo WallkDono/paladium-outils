@@ -571,7 +571,7 @@ class TrackerWindow(tk.Toplevel):
 
         bottom = tk.Frame(self, bg=theme.BG)
         bottom.pack(fill="x", padx=12, pady=(6, 12))
-        theme.button(bottom, "Vider ce profil…", self.clear_profile).pack(side="left")
+        theme.button(bottom, "Vider ce profil…", self.clear_profile, danger=True).pack(side="left")
         theme.label(bottom, "Joue en mode fenêtré ou plein écran fenêtré pour voir la mini-carte.",
                     muted=True, font=theme.FONT_S).pack(side="right")
         self._refresh_labels()

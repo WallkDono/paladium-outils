@@ -28,19 +28,7 @@ def open(app):  # noqa: A001
 
 
 def _style_tree():
-    st = ttk.Style()
-    try:
-        st.theme_use("clam")
-    except tk.TclError:
-        pass
-    st.configure("Treeview", background=theme.PANEL, fieldbackground=theme.PANEL, foreground=theme.FG,
-                 rowheight=24, borderwidth=0, font=theme.FONT)
-    st.configure("Treeview.Heading", background=theme.PANEL_HI, foreground=theme.FG, font=theme.FONT_B,
-                 relief="flat")
-    st.map("Treeview", background=[("selected", "#3a4458")])
-    st.configure("TNotebook", background=theme.BG, borderwidth=0)
-    st.configure("TNotebook.Tab", background=theme.PANEL, foreground=theme.FG, padding=(14, 6))
-    st.map("TNotebook.Tab", background=[("selected", theme.PANEL_HI)])
+    theme.setup(tk._default_root)
 
 
 class InventoryWindow(tk.Toplevel):
@@ -112,7 +100,7 @@ class InventoryWindow(tk.Toplevel):
         self.cb_add.pack(side="left")
         theme.entry(add, self.v_add_qty, 6).pack(side="left", padx=6)
         theme.button(add, "Ajouter", self.add_manual).pack(side="left")
-        theme.button(add, "Retirer la ligne", self.remove_line).pack(side="left", padx=6)
+        theme.button(add, "Retirer la ligne", self.remove_line, danger=True).pack(side="left", padx=6)
         theme.button(add, "Tout vider", self.clear_calc).pack(side="right")
         self.l_total = theme.label(calc, "", font=theme.FONT_T, fg=theme.ACCENT)
         self.l_total.pack(anchor="e", pady=(8, 0))
@@ -134,7 +122,7 @@ class InventoryWindow(tk.Toplevel):
         pb = tk.Frame(prices, bg=theme.BG)
         pb.pack(fill="x", pady=6)
         theme.button(pb, "Nouvel item", self.new_item).pack(side="left")
-        theme.button(pb, "Supprimer l'item", self.del_item).pack(side="left", padx=6)
+        theme.button(pb, "Supprimer l'item", self.del_item, danger=True).pack(side="left", padx=6)
         theme.button(pb, "Oublier son icône", self.forget_icon).pack(side="left")
         theme.button(pb, "Remettre les prix d'origine", self.reset_prices).pack(side="right")
 

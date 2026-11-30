@@ -38,47 +38,79 @@ class App:
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
 
     def _build(self):
+        self.root.geometry("760x560")
+        # en-tête : logo, nom, version, état de la synchro
         head = tk.Frame(self.root, bg=theme.BG)
-        head.pack(fill="x", padx=20, pady=(18, 6))
-        theme.label(head, APP_NAME, font=theme.FONT_T, fg=theme.ACCENT).pack(anchor="w")
-        theme.label(head, "Choisis un outil. D'autres modules pourront être ajoutés ici.",
-                    muted=True).pack(anchor="w")
+        head.pack(fill="x", padx=24, pady=(22, 4))
+        logo = tk.Label(head, text="P", bg=theme.ACCENT, fg="#111", font=("Segoe UI Black", 18), width=2)
+        logo.pack(side="left", ipady=2)
+        titles = tk.Frame(head, bg=theme.BG)
+        titles.pack(side="left", padx=12)
+        row = tk.Frame(titles, bg=theme.BG)
+        row.pack(anchor="w")
+        theme.label(row, APP_NAME, font=theme.FONT_T).pack(side="left")
+        tk.Label(row, text=f"v{VERSION}", bg=theme.PANEL_HI, fg=theme.MUTED, font=theme.FONT_S,
+                 padx=6).pack(side="left", padx=10, pady=(4, 0))
+        theme.label(titles, "Outils pour Paladium : lecture de l'écran uniquement, rien n'est envoyé au jeu.",
+                    muted=True, font=theme.FONT_S).pack(anchor="w")
+        # pastille d'état (joueur + synchro)
+        chip = tk.Frame(self.root, bg=theme.PANEL, highlightthickness=1, highlightbackground=theme.BORDER)
+        chip.pack(fill="x", padx=24, pady=(14, 4))
+        self.dot = tk.Label(chip, text="●", bg=theme.PANEL, fg=theme.MUTED, font=("Segoe UI", 11))
+        self.dot.pack(side="left", padx=(12, 6), pady=8)
+        self.l_team = theme.label(chip, "", bg=theme.PANEL, font=theme.FONT_S, justify="left", wraplength=560,
+                                  anchor="w")
+        self.l_team.pack(side="left", fill="x", expand=True)
+        theme.button(chip, "Équipe / partage…", self.open_team).pack(side="right", padx=6, pady=6)
 
+        theme.heading(self.root, "Outils").pack(anchor="w", padx=24, pady=(16, 2))
         grid = tk.Frame(self.root, bg=theme.BG)
-        grid.pack(fill="both", expand=True, padx=20, pady=10)
+        grid.pack(fill="both", expand=True, padx=18, pady=(4, 6))
         for i, mod in enumerate(MODULES):
             self._card(grid, mod).grid(row=i // 2, column=i % 2, sticky="nsew", padx=6, pady=6)
-        grid.columnconfigure(0, weight=1)
-        grid.columnconfigure(1, weight=1)
+        grid.columnconfigure(0, weight=1, uniform="c")
+        grid.columnconfigure(1, weight=1, uniform="c")
 
         foot = tk.Frame(self.root, bg=theme.BG)
-        foot.pack(fill="x", padx=20, pady=(0, 14))
-        self.l_team = theme.label(foot, "", muted=True, font=theme.FONT_S, justify="left", wraplength=860)
-        self.l_team.pack(side="top", anchor="w", pady=(0, 6))
-        btns = tk.Frame(foot, bg=theme.BG)
-        btns.pack(side="top", fill="x")
-        theme.button(btns, "Quitter", self.quit).pack(side="right")
-        theme.button(btns, "Équipe / partage…", self.open_team).pack(side="right", padx=8)
-        theme.button(btns, "Sauvegardes…", lambda: BackupWindow(self)).pack(side="right")
-        theme.button(btns, f"Mise à jour (v{VERSION})", lambda: self.check_update(manual=True)).pack(side="right",
-                                                                                                    padx=8)
+        foot.pack(fill="x", padx=24, pady=(4, 18))
+        theme.button(foot, "Quitter", self.quit).pack(side="right")
+        theme.button(foot, "Sauvegardes…", lambda: BackupWindow(self)).pack(side="left")
+        theme.button(foot, "Rechercher une mise à jour", lambda: self.check_update(manual=True)
+                     ).pack(side="left", padx=8)
         self._team_info()
 
     def _card(self, parent, mod) -> tk.Frame:
+        """Carte d'un outil : toute la carte est cliquable, elle s'éclaire au survol."""
         ready = getattr(mod, "READY", True)
-        card = theme.panel(parent, padx=14, pady=12)
-        top = tk.Frame(card, bg=theme.PANEL)
+        card = tk.Frame(parent, bg=theme.PANEL, highlightthickness=1, highlightbackground=theme.BORDER,
+                        cursor="hand2" if ready else "")
+        inner = tk.Frame(card, bg=theme.PANEL)
+        inner.pack(fill="both", expand=True, padx=16, pady=14)
+        top = tk.Frame(inner, bg=theme.PANEL)
         top.pack(fill="x")
-        tk.Label(top, text=mod.ICON, bg=theme.PANEL_HI, fg=theme.ACCENT if ready else theme.MUTED,
-                 font=("Segoe UI Emoji", 16), width=3).pack(side="left")
-        theme.label(top, mod.NAME, font=theme.FONT_B, fg=theme.FG if ready else theme.MUTED
-                    ).pack(side="left", padx=10)
-        theme.label(card, mod.DESCRIPTION, muted=True, wraplength=190, justify="left",
-                    font=theme.FONT_S).pack(anchor="w", pady=(8, 10))
+        icon = tk.Label(top, text=mod.ICON, bg=theme.ACCENT_DIM if ready else theme.PANEL_HI,
+                        fg=theme.ACCENT if ready else theme.MUTED, font=("Segoe UI Emoji", 15), width=3)
+        icon.pack(side="left", ipady=3)
+        name = theme.label(top, mod.NAME, font=theme.FONT_H, fg=theme.FG if ready else theme.MUTED, bg=theme.PANEL)
+        name.pack(side="left", padx=12)
+        desc = theme.label(inner, mod.DESCRIPTION, muted=True, wraplength=290, justify="left",
+                           font=theme.FONT_S, bg=theme.PANEL)
+        desc.pack(anchor="w", pady=(10, 8))
+        go = theme.label(inner, "Ouvrir  →" if ready else "Bientôt", font=theme.FONT_B,
+                         fg=theme.ACCENT if ready else theme.MUTED, bg=theme.PANEL)
+        go.pack(anchor="w")
         if ready:
-            theme.button(card, "Ouvrir", lambda m=mod: self.open_module(m), primary=True).pack(anchor="w")
-        else:
-            theme.label(card, "Bientôt", muted=True, font=theme.FONT_S).pack(anchor="w")
+            parts = [card, inner, top, name, desc, go]
+
+            def hover(on):
+                for w in parts:
+                    w.configure(bg=theme.PANEL_HI if on else theme.PANEL)
+                card.configure(highlightbackground=theme.ACCENT if on else theme.BORDER)
+                go.configure(fg=theme.ACCENT_HI if on else theme.ACCENT)
+            for w in parts + [icon]:
+                w.bind("<Enter>", lambda e: hover(True))
+                w.bind("<Leave>", lambda e: hover(False) if not _inside(card) else None)
+                w.bind("<Button-1>", lambda e, m=mod: self.open_module(m))
         return card
 
     # ---------------- mises à jour
@@ -200,18 +232,23 @@ class App:
 
     def _team_info(self):
         c = self.config
+        color = theme.MUTED
         if c.sync_ok:
             st = self.sync.status if self.sync else "arrêtée"
-            txt = f"Joueur : {c.player}  ·  synchro en ligne (équipe « {c['sync']['team']} ») : {st}"
+            txt = f"{c.player}  ·  équipe « {c['sync']['team']} »  ·  {st}"
             if self.sync is not None and self.sync.role:
                 txt += f"  ·  rôle : {self.sync.role}"
+            color = theme.GOOD if (self.sync is not None and self.sync.ok) else theme.BAD
         elif c.shared_ok:
-            txt = f"Joueur : {c.player}  ·  données partagées avec l'équipe"
+            txt = f"{c.player}  ·  données partagées avec l'équipe (dossier)"
+            color = theme.GOOD
         elif (c.get("shared_dir") or "").strip():
-            txt = f"Joueur : {c.player}  ·  ⚠ dossier partagé introuvable, données locales"
+            txt = f"{c.player}  ·  ⚠ dossier partagé introuvable, données locales"
+            color = theme.BAD
         else:
-            txt = f"Joueur : {c.player}  ·  données sur ce PC seulement"
-        self.l_team.configure(text=txt + "\nOutil externe : lit seulement l'écran, ne touche pas au jeu.")
+            txt = f"{c.player}  ·  données sur ce PC seulement"
+        self.l_team.configure(text=txt)
+        self.dot.configure(fg=color)
 
     def open_team(self):
         TeamDialog(self)
@@ -295,6 +332,16 @@ class App:
 
     def run(self):
         self.root.mainloop()
+
+
+def _inside(w: tk.Misc) -> bool:
+    """La souris est-elle encore au-dessus de ce widget (pour ne pas éteindre le survol entre deux enfants) ?"""
+    try:
+        x, y = w.winfo_pointerxy()
+        return (w.winfo_rootx() <= x < w.winfo_rootx() + w.winfo_width()
+                and w.winfo_rooty() <= y < w.winfo_rooty() + w.winfo_height())
+    except tk.TclError:
+        return False
 
 
 class BackupWindow(tk.Toplevel):

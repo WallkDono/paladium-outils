@@ -50,7 +50,7 @@ class TreasuryWindow(tk.Toplevel):
         super().__init__(app.root)
         self.app = app
         theme.style_window(self, "Trésorerie de faction", main=True)
-        self.geometry("940x880")
+        self.geometry("960x930")
         self.minsize(760, 640)
         self.protocol("WM_DELETE_WINDOW", self.close)
         _style_tree()
@@ -110,12 +110,24 @@ class TreasuryWindow(tk.Toplevel):
         self.edit_buttons = []
         top = theme.panel(self)
         top.pack(fill="x", padx=12, pady=(12, 6))
-        self.l_balance = theme.label(top, "", font=theme.FONT_T, fg=theme.ACCENT, bg=theme.PANEL)
-        self.l_balance.grid(row=0, column=0, columnspan=4, sticky="w")
-        self.l_flows = theme.label(top, "", muted=True, bg=theme.PANEL)
+        tiles = tk.Frame(top, bg=theme.PANEL)
+        tiles.grid(row=0, column=0, columnspan=4, sticky="ew")
+
+        def tile(i, caption, color):
+            f = tk.Frame(tiles, bg=theme.PANEL_HI, padx=14, pady=8)
+            f.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0))
+            tiles.columnconfigure(i, weight=1, uniform="t")
+            theme.label(f, caption, muted=True, font=theme.FONT_S, bg=theme.PANEL_HI).pack(anchor="w")
+            v = theme.label(f, "", font=theme.FONT_T if i == 0 else theme.FONT_H, fg=color, bg=theme.PANEL_HI)
+            v.pack(anchor="w")
+            return v
+        self.l_balance = tile(0, "SOLDE DE LA FACTION", theme.ACCENT)
+        self.k_in = tile(1, "ENTRÉES (total)", theme.GOOD)
+        self.k_out = tile(2, "SORTIES / DÉPENSES (total)", theme.BAD)
+        self.l_flows = theme.label(top, "", muted=True, bg=theme.PANEL, font=theme.FONT_S)
         self.l_flows.grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
         nav = tk.Frame(top, bg=theme.PANEL)
-        nav.grid(row=1, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        nav.grid(row=1, column=0, columnspan=4, sticky="w", pady=(12, 0))
         theme.button(nav, "◀", lambda: self.go(-1)).pack(side="left")
         self.l_week = theme.label(nav, "", font=theme.FONT_B, bg=theme.PANEL, width=34)
         self.l_week.pack(side="left", padx=6)
@@ -127,16 +139,17 @@ class TreasuryWindow(tk.Toplevel):
         self.l_due.pack(side="left")
         self.edit_button(due, "Modifier", self.edit_due).pack(side="left", padx=8)
         self.l_role = theme.label(top, "", bg=theme.PANEL, font=theme.FONT_S)
-        self.l_role.grid(row=0, column=4, sticky="ne")
+        self.l_role.grid(row=1, column=3, sticky="e", pady=(12, 0))
+        top.columnconfigure(3, weight=1)
 
         game = theme.panel(self)
         game.pack(fill="x", padx=12, pady=6)
-        theme.label(game, "Lecture de la banque de faction", font=theme.FONT_B, bg=theme.PANEL).grid(row=0, column=0, sticky="w")
+        theme.heading(game, "Banque de faction (en jeu)").grid(row=0, column=0, sticky="w", padx=(0, 6))
         self.edit_button(game, "Importer depuis la banque…", lambda: ImportDialog(self), primary=True
                          ).grid(row=0, column=1, padx=6)
         theme.button(game, "Choisir la zone…", self.pick_zone).grid(row=0, column=2, padx=6)
         theme.button(game, "Tester (3 s)", self.test_reader).grid(row=0, column=3)
-        self.edit_button(game, "Repartir à zéro", self.reimport).grid(row=0, column=4, padx=6)
+        self.edit_button(game, "Repartir à zéro", self.reimport, danger=True).grid(row=0, column=4, padx=6)
         self.l_reader = theme.label(game, "", muted=True, font=theme.FONT_S, bg=theme.PANEL, wraplength=880,
                                     justify="left")
         self.l_reader.grid(row=1, column=0, columnspan=5, sticky="w", pady=(4, 0))
@@ -150,8 +163,8 @@ class TreasuryWindow(tk.Toplevel):
         body.rowconfigure(3, weight=1)
 
         def section(row, col, title, cols, height, colspan=1):
-            theme.label(body, title, font=theme.FONT_B).grid(row=row, column=col, columnspan=colspan, sticky="w",
-                                                             pady=(6, 2), padx=(0 if col == 0 else 8, 0))
+            theme.heading(body, title).grid(row=row, column=col, columnspan=colspan, sticky="w",
+                                            pady=(8, 4), padx=(0 if col == 0 else 8, 0))
             tree = ttk.Treeview(body, columns=[c[0] for c in cols], show="headings", height=height)
             for cid, txt, w, anchor in cols:
                 tree.heading(cid, text=txt)
@@ -166,17 +179,17 @@ class TreasuryWindow(tk.Toplevel):
         # 1) la semaine affichée, par membre
         self.tree = section(0, 0, "Cette semaine, par membre", (
             ("membre", "Membre", 110, "w"), ("semaine", "Donné", 110, "e"),
-            ("retire", "Retiré", 110, "e"), ("reste", "Reste à donner", 115, "e")), 7)
+            ("retire", "Retiré", 110, "e"), ("reste", "Reste à donner", 115, "e")), 6)
         self.tree.bind("<Double-1>", self.guard(self._add_for_member))
         # 2) récap total, depuis le début
         self.recap = section(0, 1, "Récap total (depuis le début)", (
             ("membre", "Membre", 100, "w"), ("depose", "Déposé", 100, "e"),
-            ("retire", "Retiré", 100, "e"), ("net", "Net", 95, "e")), 7)
+            ("retire", "Retiré", 100, "e"), ("net", "Net", 95, "e")), 6)
         # 3) les mouvements de la semaine, ligne par ligne
         self.lines = section(2, 0, "Ajouts et retraits de la semaine, ligne par ligne", (
             ("date", "Date", 85, "w"), ("membre", "Membre", 130, "w"), ("ajout", "Ajout", 110, "e"),
             ("retrait", "Retrait", 110, "e"), ("comment", "Commentaire", 170, "w"), ("note", "Note", 150, "w"),
-            ("par", "Saisi par", 90, "w")), 8, colspan=2)
+            ("par", "Saisi par", 90, "w")), 6, colspan=2)
         self.lines.tag_configure("faction", foreground=theme.ACCENT)
         self.lines.bind("<Double-1>", self.guard(self._edit_comment))
 
@@ -211,9 +224,10 @@ class TreasuryWindow(tk.Toplevel):
         self.l_role.configure(text=(f"Rôle : {role}" + ("  ·  lecture seule" if ro else "")) if role else "",
                               fg=theme.MUTED if ro else theme.GOOD)
         tin, tout = self.t.totals()
-        self.l_balance.configure(text=f"Solde de la faction : {money(self.t.balance())}")
-        self.l_flows.configure(text=f"Entrées : {money(tin)}   ·   Sorties / dépenses : − {money(tout)}   ·   "
-                                    f"{len(self.t.moves)} mouvement(s) enregistrés")
+        self.l_balance.configure(text=money(self.t.balance()))
+        self.k_in.configure(text=money(tin))
+        self.k_out.configure(text=("− " + money(tout)) if tout else money(0))
+        self.l_flows.configure(text=f"{len(self.t.moves)} mouvement(s) enregistré(s) au total")
         self.l_week.configure(text=week_label(self.week))
         self.l_due.configure(text=f"Montant dû par membre cette semaine : {money(self.t.due_for(self.week))}")
         rows = self.t.table(self.week)
@@ -234,6 +248,8 @@ class TreasuryWindow(tk.Toplevel):
                 ("− " + money(m.amount)) if m.kind == "sortie" else "", m.comment, m.note, m.by))
         if not week_moves:
             self.lines.insert("", "end", values=("", "Aucun mouvement cette semaine", "", "", "", "", ""))
+        for tree in (self.tree, self.recap, self.lines):
+            theme.stripe(tree)
         for w in self.winfo_children():
             if isinstance(w, tk.Toplevel) and hasattr(w, "refresh"):
                 w.refresh()
@@ -671,7 +687,7 @@ class HistoryWindow(tk.Toplevel):
         self.tree.pack(fill="both", expand=True, padx=10, pady=10)
         bar = tk.Frame(self, bg=theme.BG)
         bar.pack(fill="x", padx=10, pady=(0, 10))
-        owner.edit_button(bar, "Supprimer la ligne", self.delete).pack(side="left")
+        owner.edit_button(bar, "Supprimer la ligne", self.delete, danger=True).pack(side="left")
         self.refresh()
 
     def refresh(self):
@@ -745,7 +761,7 @@ class MembersWindow(tk.Toplevel):
         bar.pack(fill="x", padx=10, pady=10)
         owner.edit_button(bar, "Ajouter", self.add, primary=True).pack(side="left")
         owner.edit_button(bar, "Changer l'arrivée", self.change).pack(side="left", padx=6)
-        owner.edit_button(bar, "Retirer", self.remove).pack(side="left")
+        owner.edit_button(bar, "Retirer", self.remove, danger=True).pack(side="left")
         self.refresh()
 
     def refresh(self):
